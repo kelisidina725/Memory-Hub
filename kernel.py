@@ -56,7 +56,7 @@ def load_config():
 
 
 # --- scheduled AI tidy settings (config.json "tidy") ---
-TIDY_DEFAULTS = {"on": False, "model": "", "hour": 3, "since": "", "last": "", "last_try": "",
+TIDY_DEFAULTS = {"on": False, "model": "", "every_hours": 24.0, "hour": 3, "since": "", "last": "", "last_try": "",
                  "last_result": "", "last_error": "", "last_model": ""}
 CFG_LOCK = threading.Lock()
 
@@ -88,29 +88,34 @@ def _parse_dt(s):
 
 
 def tidy_due(tcfg, now=None):
-    """True when today's (or last night's) tidy time has passed and none ran since the last one."""
+    """True when the configured interval has elapsed since the last run (or since it was enabled)."""
     if not tcfg.get("on"):
         return False
     now = now or datetime.now()
-    hour = max(0, min(23, int(tcfg.get("hour", 3))))
-    at = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if now < at:
-        at -= timedelta(days=1)
+    try:
+        hours = float(tcfg.get("every_hours") or 24)
+    except (TypeError, ValueError):
+        hours = 24.0
+    hours = max(0.1, min(hours, 720.0))
     last = _parse_dt(tcfg.get("last") or "")
-    if last and last >= at:
-        return False
     since = _parse_dt(tcfg.get("since") or "")
-    if since and since >= at:
-        return False  # switched on after the window: first run is the next one
+    base = last or since
+    if base is not None and now < base + timedelta(hours=hours):
+        return False
     last_try = _parse_dt(tcfg.get("last_try") or "")
-    if last_try and now - last_try < timedelta(minutes=30):
+    cooldown = timedelta(seconds=min(max(hours * 1800, 60), 1800))
+    if last_try and now - last_try < cooldown:
         return False
     return True
 
 
 def tidy_public():
     t = tidy_of(load_config())
-    return {"on": bool(t["on"]), "model": t.get("model") or "", "hour": int(t["hour"]),
+    try:
+        every = float(t.get("every_hours") or 24)
+    except (TypeError, ValueError):
+        every = 24.0
+    return {"on": bool(t["on"]), "model": t.get("model") or "", "every_hours": every,
             "last": t.get("last") or "", "last_try": t.get("last_try") or "",
             "last_result": t.get("last_result") or "", "last_error": t.get("last_error") or "",
             "last_model": t.get("last_model") or "", "models": llm.available_models(),
@@ -406,6 +411,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/panel/agents_config":
                 self._json(200, {"ok": True, **agents.status_all()})
                 return
+            if path == "/api/panel/agent_icons":
+                force = (qs.get("refresh") or ["0"])[0] == "1"
+                self._json(200, {"ok": True, "icons": agents.agent_icons_public(force=force)})
+                return
             if path == "/api/panel/list":
                 kind = (qs.get("kind") or ["events"])[0]
                 limit = min(int((qs.get("limit") or ["50"])[0]), 500)
@@ -509,14 +518,14 @@ class Handler(BaseHTTPRequestHandler):
                     kw["on"] = bool(body.get("on"))
                     if kw["on"] and not tidy_of(load_config()).get("on"):
                         kw["since"] = datetime.now().isoformat(timespec="seconds")
-                if "hour" in body:
+                if "every_hours" in body:
                     try:
-                        hour = int(body.get("hour"))
+                        every = float(body.get("every_hours"))
                     except (TypeError, ValueError):
-                        raise ValueError("hour must be 0-23")
-                    if not 0 <= hour <= 23:
-                        raise ValueError("hour must be 0-23")
-                    kw["hour"] = hour
+                        raise ValueError("every_hours must be a number")
+                    if not 0.1 <= every <= 720:
+                        raise ValueError("every_hours must be 0.1-720")
+                    kw["every_hours"] = round(every, 3)
                 if "model" in body:
                     spec = str(body.get("model") or "").strip()
                     ids = {m["id"] for m in llm.available_models()}
@@ -548,6 +557,13 @@ class Handler(BaseHTTPRequestHandler):
                 r = llm.delete_custom_provider(body.get("id"))
                 prune_tidy_model()
                 self._json(200, {"ok": True, **r, "tidy": tidy_public()})
+                return
+            if path == "/api/panel/agents_toggle":
+                aid = str(body.get("agent") or "")
+                enabled = bool(body.get("enabled"))
+                st = agents.set_enabled(aid, enabled)
+                r = agents.sync_all(aid) if enabled else agents.remove_all(aid)
+                self._json(200, {"ok": True, "agent": st, **r, **agents.status_all()})
                 return
             if path == "/api/panel/agents_sync":
                 act = str(body.get("action") or "sync")

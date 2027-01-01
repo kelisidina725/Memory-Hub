@@ -226,7 +226,7 @@
   .sw input:checked + i::after { transform: translateX(18px); }
   .sess { display: flex; align-items: center; gap: 14px; padding: 14px 16px; }
   .sess + .sess { margin-top: 10px; }
-  .sess .src { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; font: 650 13px var(--num); flex: none; background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); }
+  .sess .src { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; font: 650 13px var(--num); flex: none; background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); overflow: hidden; }
   .sess .info { flex: 1; min-width: 0; }
   .sess .info b { display: block; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sess .info span { color: var(--ink-3); font-size: 12.5px; }
@@ -238,10 +238,13 @@
   .set-grid > .card.wide { grid-column: 1 / -1; }
   .field { display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px; align-items: center; margin-top: 12px; }
   .field label { color: var(--ink-2); font-size: 13px; }
-  .field select { width: 100%; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); outline: none; }
+  .field select, .field input { width: 100%; padding: 8px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); outline: none; }
   .conn { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line-2); }
   .conn:first-child { border-top: 0; padding-top: 2px; }
-  .conn .avatar { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font: 650 12px var(--num); background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); flex: none; }
+  .conn .avatar { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font: 650 12px var(--num); background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); flex: none; overflow: hidden; }
+  .conn .avatar img, .sess .src img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .conn .chk { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); flex: none; cursor: pointer; user-select: none; white-space: nowrap; }
+  .conn .chk input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; margin: 0; }
   .conn .name { flex: 1; min-width: 0; }
   .conn .name b { display: block; font-weight: 600; }
   .conn .name span { font-size: 12.5px; color: var(--ink-3); word-break: break-word; }
@@ -521,7 +524,7 @@
       <div class="head">
         <div>
           <h1>设置</h1>
-          <p>常用的开关都在上面；只有需要排查、换模型或接管配置时，才需要展开下面的高级设置。</p>
+          <p>常用的开关都在上面；只有需要看模型目录、监听细节或配置自定义供应商时，才需要展开下面的高级设置。</p>
         </div>
       </div>
 
@@ -535,12 +538,12 @@
             </div>
             <div id="set-autostart-msg" class="opmsg" style="margin-top:4px"></div>
             <div class="switch-row" style="margin-top:6px">
-              <div class="txt"><b>每天定时 AI 语义整理</b><p>到点自动归组 + 合并主题。</p></div>
+              <div class="txt"><b>定时 AI 语义整理</b><p>每隔设定小时数自动归组 + 合并主题，支持小数（如 0.5 = 每半小时）。</p></div>
               <label class="sw"><input type="checkbox" id="set-tidy-on"><i></i></label>
             </div>
             <div class="field">
-              <label>每天几点</label>
-              <select id="set-tidy-hour"></select>
+              <label for="set-tidy-hours">每几小时整理</label>
+              <input id="set-tidy-hours" type="number" min="0.1" max="720" step="0.1" inputmode="decimal" placeholder="24">
             </div>
             <div class="field">
               <label>整理用哪个模型</label>
@@ -584,14 +587,13 @@
       <details class="adv" id="adv">
         <summary>
           高级设置
-          <span class="pill plain" style="font-weight:400">供应商与模型 · 自定义供应商 · 监听细节 · 读取记录 · 诊断工具</span>
+          <span class="pill plain" style="font-weight:400">供应商与模型 · 监听细节 · 自定义供应商</span>
           <span class="chev">▾</span>
         </summary>
         <div class="adv-b">
           <div class="adv-item">
             <h4>供应商与模型</h4>
-            <p>整理记忆时调用哪家模型，配置从 magpie 导入。</p>
-            <div class="kv"><span>当前模型</span><span id="kv-model">-</span></div>
+            <p>整理记忆时调用的模型目录与导入。</p>
             <div class="kv"><span>模型目录</span><span id="kv-catalog">未导入</span></div>
             <div class="inline-btns">
               <button class="btn sm" id="set-tidy-import">从 magpie 重新导入</button>
@@ -604,19 +606,6 @@
             <div class="kv"><span>扫描间隔</span><span id="kv-interval">-</span></div>
             <div class="kv"><span>记录起点</span><span id="kv-since">-</span></div>
             <div class="kv"><span>来源</span><span>WorkBuddy / OpenCode / Claude / 夸克 / 豆包</span></div>
-          </div>
-          <div class="adv-item">
-            <h4>读取记录</h4>
-            <p>每个助手实际调用了哪些记忆工具。</p>
-            <div class="kv"><span>最近一次</span><span id="kv-lastread">-</span></div>
-            <div class="kv"><span>累计</span><span id="kv-readcount">-</span></div>
-            <div class="inline-btns"><button class="btn sm" data-go="overview">查看全部</button></div>
-          </div>
-          <div class="adv-item">
-            <h4>待确认合并 · 待办</h4>
-            <p>自动整合产生的中置信候选会出现在概览「需要你处理」里。</p>
-            <div class="kv"><span>待确认</span><span id="kv-pending">-</span></div>
-            <div class="inline-btns"><button class="btn sm" data-go="overview">去处理</button></div>
           </div>
           <div class="adv-item wide">
             <h4>自定义供应商</h4>
@@ -643,21 +632,6 @@
               </div>
             </div>
             <div id="cp-list"></div>
-          </div>
-          <div class="adv-item wide">
-            <h4>诊断：搜索测试 / 接力包预览</h4>
-            <p>模拟助手搜索记忆或接手任务，看会命中什么；调用会以 panel-* 身份记入读取记录。</p>
-            <div class="form">
-              <label for="t-project">项目</label>
-              <input id="t-project" placeholder="项目路径或名称（测试全局可留空）">
-              <label for="t-query">关键词 / 任务</label>
-              <input id="t-query" placeholder="搜索：关键词；续接：接手任务描述">
-              <div class="actions">
-                <button class="btn" id="t-search">搜索记忆</button>
-                <button class="btn" id="t-brief">模拟 context_brief（看接力包）</button>
-              </div>
-            </div>
-            <div id="t-result" class="pre mono" style="margin-top:8px"></div>
           </div>
         </div>
       </details>
@@ -721,6 +695,17 @@ const KNOWN_AGENTS = ['workbuddy', 'opencode', 'claude-desktop', 'claude', 'quar
 const AVATAR = { workbuddy: 'WB', opencode: 'OC', 'claude-desktop': 'CL', claude: 'CL', quark: 'QK', doubao: 'DB' };
 const KIND_LABEL = { fact: '事实', preference: '偏好', decision: '决策', pitfall: '踩坑', persona: '角色' };
 const avatarOf = (a) => AVATAR[a] || String(a || '?').slice(0, 2).toUpperCase();
+let agentIcons = {};
+function avatarHtml(a, cls = 'avatar') {
+  const src = agentIcons[a];
+  return `<div class="${cls}">${src ? `<img src="${src}" alt="">` : esc(avatarOf(a))}</div>`;
+}
+async function loadAgentIcons(force) {
+  try {
+    const d = await api('/api/panel/agent_icons' + (force ? '?refresh=1' : ''));
+    agentIcons = d.icons || {};
+  } catch (e) { agentIcons = agentIcons || {}; }
+}
 
 let aiWasRunning = false;
 let agentFilter = '';
@@ -1311,7 +1296,7 @@ function renderSessionsPage() {
     const proj = (s.project || '').replace(/\\/g, '/');
     return `
       <div class="card sess">
-        <div class="src">${esc(avatarOf(s.agent))}</div>
+        ${avatarHtml(s.agent, 'src')}
         <div class="info">
           <b>${esc(s.title || '(无标题)')}</b>
           <span>${esc(s.agent)} · ${esc(s.session_id.slice(0, 8))}${proj ? ' · ' + esc(proj.split('/').slice(-2).join('/')) : ''} · 最后活动 ${fmt(s.last_ts)}</span>
@@ -1346,11 +1331,8 @@ function renderSettingsPage(se) {
   const t = s.tidy || {};
   const on = $('#set-tidy-on');
   if (document.activeElement !== on) on.checked = !!t.on;
-  const hour = $('#set-tidy-hour');
-  if (!hour.options.length) {
-    hour.innerHTML = Array.from({ length: 24 }, (_, i) => `<option value="${i}">${String(i).padStart(2, '0')}:00</option>`).join('');
-  }
-  if (document.activeElement !== hour) hour.value = String(t.hour ?? 3);
+  const hoursEl = $('#set-tidy-hours');
+  if (document.activeElement !== hoursEl) hoursEl.value = String(t.every_hours ?? 24);
   window._tidy = t;
 
   const provSel = $('#set-tidy-provider');
@@ -1405,10 +1387,8 @@ function renderSettingsPage(se) {
     : '当前已关闭，打开后开始只读扫描五端会话记录。';
   $('#kv-interval').textContent = (w.interval || 30) + ' 秒';
   $('#kv-since').textContent = w.since ? String(w.since).replace('T', ' ') : '-';
-  $('#kv-auto').textContent = w.auto_handoff ? '开启' : '关闭';
 
   // 高级设置 kv
-  $('#kv-model').textContent = spec || '自动（默认模型）';
   $('#kv-catalog').textContent = cat.imported_at
     ? `已导入 ${cat.providers || 0} 供应商 / ${cat.models || 0} 模型 · ${String(cat.imported_at).replace('T', ' ')}`
     : '尚未导入 magpie 供应商配置';
@@ -1420,18 +1400,40 @@ function renderSettingsPage(se) {
 
 function renderAgentsConfig(cfg) {
   const rows = (cfg && cfg.agents) || [];
-  const detected = rows.filter(a => a.detected).length;
-  $('#conn-agents').textContent = `已连接 ${detected} / ${rows.length} 个助手`;
-  const yn = (b) => b ? '<span class="pill ok">已配置</span>' : '<span class="pill warn">未配置</span>';
-  $('#agents-config').innerHTML = rows.length ? rows.map(a => `
+  const connected = rows.filter(a => a.enabled !== false && a.detected && a.mcp && a.instructions).length;
+  $('#conn-agents').textContent = `已连接 ${connected} / ${rows.length} 个助手`;
+  const box = $('#agents-config');
+  box.innerHTML = rows.length ? rows.map(a => {
+    const ok = a.mcp && a.instructions;
+    const pill = !a.detected ? '<span class="pill plain">未检测到</span>'
+      : ok ? '<span class="pill ok">已配置</span>' : '<span class="pill warn">未配置</span>';
+    return `
     <div class="conn">
-      <div class="avatar">${esc(avatarOf(a.id))}</div>
+      ${avatarHtml(a.id)}
       <div class="name">
         <b>${esc(a.name)}</b>
-        <span>${esc(a.id)} · ${a.detected ? '已检测到客户端' : '未检测到客户端'}${a.legacy ? ' · 旧手动内容待接管' : ''}${a.note ? ' · ' + esc(a.note) : ''}</span>
+        <span>${a.detected ? '已检测到客户端' : '未检测到客户端'}${a.legacy ? ' · 旧手动内容待接管' : ''}${a.note ? ' · ' + esc(a.note) : ''}</span>
       </div>
-      ${yn(a.mcp)}${yn(a.instructions)}
-    </div>`).join('') : '<div class="empty">暂无 Agent 配置</div>';
+      <label class="chk" title="勾选后接入该助手，取消勾选会移除已注入的配置"><input type="checkbox" data-agent-toggle="${esc(a.id)}"${a.enabled !== false ? ' checked' : ''}>接入</label>
+      ${pill}
+    </div>`;
+  }).join('') : '<div class="empty">暂无 Agent 配置</div>';
+  box.querySelectorAll('[data-agent-toggle]').forEach(chk => chk.onchange = async () => {
+    const aid = chk.dataset.agentToggle;
+    const want = chk.checked;
+    chk.disabled = true;
+    try {
+      const d = await api('/api/panel/agents_toggle', { method: 'POST', body: { agent: aid, enabled: want } });
+      const r = (d.results || [])[0] || {};
+      const acts = (r.actions || []).join('；') || '无改动';
+      setMsg('#ac-msg', `${want ? '已接入' : '已断开'} ${r.name || aid}：${acts}` + (want ? '（重启对应客户端后生效）' : ''));
+      await load();
+    } catch (e) {
+      chk.checked = !want;
+      chk.disabled = false;
+      setMsg('#ac-msg', '操作失败：' + e.message, 'err');
+    }
+  });
 }
 
 function renderAgentsRead() {
@@ -1440,7 +1442,7 @@ function renderAgentsRead() {
   const box = $('#agents');
   box.innerHTML = rows.length ? rows.map(a => `
     <div class="conn">
-      <div class="avatar">${esc(avatarOf(a.agent))}</div>
+      ${avatarHtml(a.agent)}
       <div class="name">
         <b>${esc(a.agent)}</b>
         <span>读取 ${a.reads} 次 · 最近 ${fmt(a.last_at)} · ${esc(a.last_tool || '')}${a.last_query ? '「' + esc(String(a.last_query).slice(0, 40)) + '」' : ''}</span>
@@ -1536,16 +1538,13 @@ async function load() {
     const cands = (hubData.sessions || []).filter(s => s.state === 'candidate').length;
     $('#badge-sess').textContent = cands;
     $('#badge-sess').classList.toggle('hot', cands > 0);
-    $('#kv-lastread').textContent = hubData.reads.length
-      ? `${fmt(hubData.reads[0].at)} · ${hubData.reads[0].agent || '?'}` : '-';
-    $('#kv-readcount').textContent = `${st.counts?.reads ?? hubData.reads.length} 条`;
-    $('#kv-pending').textContent = `${hubData.sum?.counts?.pending ?? 0} 条`;
     const dot = $('#st-dot');
     dot.className = 'dot';
     $('#status').textContent = '运行中 · 自动同步';
     $('#uptime').textContent = fmtUptime(st.uptime_sec);
     $('#updated').textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
     syncAgentFilter();
+    loadItems();
     if (st.ai_tidy && st.ai_tidy.running) setTimeout(load, 2500);
   } catch (e) {
     $('#status').textContent = '不可用';
@@ -1603,7 +1602,15 @@ async function saveTidy(patch) {
   await load();
 }
 $('#set-tidy-on').onchange = (e) => saveTidy({ on: e.target.checked });
-$('#set-tidy-hour').onchange = (e) => saveTidy({ hour: Number(e.target.value) });
+$('#set-tidy-hours').onchange = (e) => {
+  const val = parseFloat(e.target.value);
+  if (!isFinite(val) || val < 0.1 || val > 720) {
+    toast('请填写 0.1–720 之间的小时数（支持小数，如 0.5）');
+    e.target.value = String((window._tidy && window._tidy.every_hours) ?? 24);
+    return;
+  }
+  saveTidy({ every_hours: val });
+};
 $('#set-tidy-provider').onchange = (e) => {
   const pid = e.target.value;
   if (!pid) return saveTidy({ model: '' });
@@ -1667,7 +1674,10 @@ $('#ac-sync').onclick = (e) => withBusy(e.target, async () => {
     await load();
   } catch (e2) { setMsg('#ac-msg', '同步失败：' + e2.message, 'err'); }
 });
-$('#ac-check').onclick = (e) => withBusy(e.target, load);
+$('#ac-check').onclick = (e) => withBusy(e.target, async () => {
+  await loadAgentIcons(true);
+  await load();
+});
 
 /* ---------- 自定义供应商 ---------- */
 $('#cp-reset').onclick = () => resetCustomForm();
@@ -1750,40 +1760,6 @@ $('#h-save').onclick = (e) => withBusy(e.target, async () => {
   } catch (e2) { setMsg('#h-msg', '写入失败：' + e2.message, 'err'); }
 });
 
-/* ---------- 诊断工具 ---------- */
-$('#t-search').onclick = (e) => withBusy(e.target, async () => {
-  const query = $('#t-query').value.trim();
-  if (!query) { toast('请输入搜索关键词'); return; }
-  $('#t-result').textContent = '搜索中…';
-  try {
-    const d = await api('/api/tool/memory_search', { method: 'POST', body: {
-      query, project: $('#t-project').value.trim() || undefined, limit: 8, agent: 'panel-search' } });
-    const r = d.result || {};
-    const groups = r.topics || [];
-    $('#t-result').textContent =
-      `关键词：${r.query || query} · 命中 ${r.count ?? 0} 条 / ${groups.length} 组\n` +
-      groups.map(t => `\n【${t.topic_name}】\n` + t.items.map(i => `  #${i.id} [${i.kind}] ${i.content}`).join('\n')).join('');
-    toast(`搜索完成：${r.count ?? 0} 条命中`);
-    await load();
-  } catch (e2) { $('#t-result').textContent = ''; toast('搜索失败：' + e2.message); }
-});
-
-$('#t-brief').onclick = (e) => withBusy(e.target, async () => {
-  $('#t-result').textContent = '获取接力包中…';
-  try {
-    const d = await api('/api/tool/context_brief', { method: 'POST', body: {
-      project: $('#t-project').value.trim() || undefined,
-      task: $('#t-query').value.trim() || '面板续接测试', agent: 'panel-brief' } });
-    const r = d.result || {};
-    $('#t-result').textContent =
-      `回执：${r.receipt || '-'}\n交接卡：${r.handoff ? '#' + r.handoff.id + ' ' + (r.handoff.goal || '') : '无'}\n主题组：${(r.topics || []).length}\n` +
-      (r.handoff_text ? '\n' + r.handoff_text + '\n' : '') +
-      (r.topics || []).slice(0, 6).map(t => `\n【${t.topic_name}】\n` + t.items.map(i => `  #${i.id} ${i.content}`).join('\n')).join('');
-    toast('续接测试完成（读取记录已写入，身份 panel-brief）');
-    await load();
-  } catch (e2) { $('#t-result').textContent = ''; toast('续接测试失败：' + e2.message); }
-});
-
 /* ---------- 刷新 ---------- */
 $('#btn-refresh').onclick = (e) => withBusy(e.target, load);
 $('#agent-filter').onchange = (e) => { agentFilter = e.target.value; applyAgentFilter(); };
@@ -1793,7 +1769,7 @@ setInterval(() => { if ($('#auto').checked) load(); }, 15000);
 const first = location.hash.slice(1);
 if (first && $('#page-' + first)) go(first);
 if (/[?&]adv=1/.test(location.search)) { const d = $('#adv'); if (d) d.open = true; }
-load();
+loadAgentIcons().finally(() => load());
 </script>
 </body>
 </html>

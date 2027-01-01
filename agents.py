@@ -7,9 +7,12 @@ Usage:
   python agents.py remove [--agent id]
 """
 import argparse
+import base64
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -406,6 +409,234 @@ def remove_all(agent_id=None):
             continue
         out.append(remove_agent(a, cfg))
     return {"ok": all(r["ok"] for r in out), "results": out}
+
+
+def set_enabled(agent_id, enabled):
+    """Persist per-agent opt-in flag; returns the updated status row."""
+    cfg = load_config()
+    hit = None
+    for a in cfg.get("agents", []):
+        if a["id"] == agent_id:
+            a["enabled"] = bool(enabled)
+            hit = a
+            break
+    if hit is None:
+        raise ValueError(f"unknown agent: {agent_id}")
+    save_config(cfg)
+    return status_agent(hit, cfg)
+
+
+# --- agent app icons: borrow the desktop/start-menu shortcut icons of installed clients ---
+ICON_DIR = os.path.join(BASE, "data", "icons")
+_ICON_KEYS = {
+    "workbuddy": ("workbuddy",),
+    "opencode": ("opencode",),
+    "claude-desktop": ("claude",),
+    "quark": ("夸克", "quark"),
+    "doubao": ("豆包", "doubao"),
+}
+_ICON_PATH_RE = re.compile(r"(?:[A-Za-z]:|%USERPROFILE%)[\\/][^\"<>\r\n\x00]{1,220}?\.(?:exe|ico)", re.I)
+_PS_ICON_SCRIPT = r"""
+param([string]$MapFile, [string]$OutDir)
+Add-Type -AssemblyName System.Drawing
+$m = Get-Content -Raw -Encoding UTF8 $MapFile | ConvertFrom-Json
+foreach ($p in $m.PSObject.Properties) {
+  try {
+    $src = $p.Value
+    if ($src.ToLower().EndsWith('.ico')) { $ic = New-Object System.Drawing.Icon($src) }
+    else { $ic = [System.Drawing.Icon]::ExtractAssociatedIcon($src) }
+    if ($ic) {
+      $bmp = $ic.ToBitmap()
+      $out = Join-Path $OutDir ('agent-' + $p.Name + '.png')
+      $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+      $bmp.Dispose(); $ic.Dispose()
+    }
+  } catch { }
+}
+"""
+
+
+def _icon_dirs():
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(home, "Desktop")]
+    pub = os.environ.get("PUBLIC")
+    if pub:
+        dirs.append(os.path.join(pub, "Desktop"))
+    appdata = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+    dirs.append(os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs"))
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def _lnk_paths(path):
+    """Extract existing file paths embedded in a .lnk shortcut (UTF-16 and ANSI)."""
+    try:
+        with open(path, "rb") as f:
+            blob = f.read(512 * 1024)
+    except OSError:
+        return []
+    out = []
+    for enc in ("utf-16-le", "latin1"):
+        text = blob.decode(enc, "ignore")
+        for m in _ICON_PATH_RE.finditer(text):
+            p = os.path.expandvars(m.group(0).strip())
+            if p not in out and os.path.exists(p):
+                out.append(p)
+    return out
+
+
+def _pick_icon_source(cands):
+    exes = [c for c in cands if c.lower().endswith(".exe") and os.path.basename(c).lower() != "explorer.exe"]
+    icos = [c for c in cands if c.lower().endswith(".ico")]
+    return (exes + icos or [None])[0]
+
+
+def _registry_icon_sources():
+    if os.name != "nt":
+        return {}
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    out = {}
+    roots = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ]
+    for hive, sub in roots:
+        try:
+            root = winreg.OpenKey(hive, sub)
+        except OSError:
+            continue
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                key = winreg.OpenKey(root, name)
+            except OSError:
+                continue
+
+            def _val(vname):
+                try:
+                    return str(winreg.QueryValueEx(key, vname)[0])
+                except OSError:
+                    return ""
+
+            dn = _val("DisplayName")
+            di = _val("DisplayIcon").strip().strip('"')
+            if not dn or not di:
+                continue
+            low = dn.lower()
+            aid = None
+            if "workbuddy" in low:
+                aid = "workbuddy"
+            elif "opencode" in low:
+                aid = "opencode"
+            elif "claude" in low:
+                aid = "claude-desktop"
+            elif dn == "夸克" or ("夸克" in dn and "kbot" not in low):
+                aid = "quark"
+            elif dn == "豆包" or (low == "doubao"):
+                aid = "doubao"
+            if not aid or aid in out:
+                continue
+            src = di.split(",")[0].strip().strip('"')
+            if src and os.path.exists(src):
+                out[aid] = src
+    return out
+
+
+def _find_icon_sources():
+    """Map agent id -> installed app exe/ico, preferring desktop shortcuts."""
+    found = {}
+    for d in _icon_dirs():
+        for dp, _dn, fn in os.walk(d):
+            for f in fn:
+                if not f.lower().endswith(".lnk"):
+                    continue
+                low = f.lower()
+                aid = next((a for a, ks in _ICON_KEYS.items()
+                            if any(k in low for k in ks) and a not in found), None)
+                if not aid:
+                    continue
+                pick = _pick_icon_source(_lnk_paths(os.path.join(dp, f)))
+                if pick:
+                    found[aid] = pick
+    for aid, src in _registry_icon_sources().items():
+        found.setdefault(aid, src)
+    return found
+
+
+def _extract_icons(sources, outdir):
+    if os.name != "nt" or not sources:
+        return
+    os.makedirs(outdir, exist_ok=True)
+    mapf = os.path.join(outdir, "_map.json")
+    psf = os.path.join(outdir, "_extract.ps1")
+    try:
+        with open(mapf, "w", encoding="utf-8") as f:
+            json.dump(sources, f, ensure_ascii=False)
+        with open(psf, "w", encoding="utf-8") as f:
+            f.write(_PS_ICON_SCRIPT)
+        exe = shutil.which("powershell") or "powershell"
+        flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+        subprocess.run([exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", psf, mapf, outdir],
+                       capture_output=True, timeout=45, creationflags=flags)
+    except Exception:
+        pass
+    finally:
+        for p in (mapf, psf):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def agent_icons_public(force=False):
+    """Return {agent_id: data-uri PNG} using cached icons extracted from installed apps."""
+    os.makedirs(ICON_DIR, exist_ok=True)
+    src_file = os.path.join(ICON_DIR, "sources.json")
+    prev = {}
+    if os.path.isfile(src_file):
+        try:
+            with open(src_file, encoding="utf-8") as f:
+                prev = json.load(f)
+        except Exception:
+            prev = {}
+    sources = _find_icon_sources()
+    found, todo = {}, {}
+    for aid, src in sources.items():
+        png = os.path.join(ICON_DIR, f"agent-{aid}.png")
+        if not force and prev.get(aid) == src and os.path.isfile(png) and os.path.getsize(png) > 0:
+            found[aid] = png
+        else:
+            todo[aid] = src
+    if todo:
+        _extract_icons(todo, ICON_DIR)
+        for aid, src in todo.items():
+            png = os.path.join(ICON_DIR, f"agent-{aid}.png")
+            if os.path.isfile(png) and os.path.getsize(png) > 0:
+                found[aid] = png
+                prev[aid] = src
+        try:
+            with open(src_file, "w", encoding="utf-8") as f:
+                json.dump(prev, f, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    out = {}
+    for aid, png in found.items():
+        try:
+            with open(png, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        out[aid] = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    return out
 
 
 def _print_status(st):

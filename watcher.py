@@ -97,6 +97,19 @@ def _load_state():
     st.setdefault("initialized_at", st["since"])
     st.setdefault("history_done", False)
     st.setdefault("history_done_sources", {})
+    if not st.get("doubao_v2"):
+        # v2: Doubao only flags a *trailing* tool failure as a candidate (mid-run failed commands are normal)
+        st["files"] = {k: v for k, v in (st.get("files") or {}).items() if (v.get("agent") or "") != "doubao"}
+        st["history"] = [h for h in (st.get("history") or []) if h.get("agent") != "doubao"]
+        st["history_done_sources"].pop("doubao", None)
+        st["doubao_v2"] = True
+        try:
+            tmp = STATE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(st, f, ensure_ascii=False)
+            os.replace(tmp, STATE_PATH)
+        except OSError:
+            pass
     _STATE = st
     return st
 
@@ -1078,7 +1091,12 @@ def _doubao_err_code(text):
 
 
 def _fold_doubao(ent, d):
-    """Fold one Doubao trajectory record; no explicit terminal state exists in the file."""
+    """Fold one Doubao trajectory record; no explicit terminal state exists in the file.
+
+    db_err only mirrors the *trailing* state: a later assistant turn or a successful
+    tool result clears it, so failed commands from the middle of a run are not
+    mistaken for an interrupted session.
+    """
     role = d.get("role")
     if role == "user":
         txt = _msg_text(d, "user")
@@ -1086,21 +1104,23 @@ def _fold_doubao(ent, d):
             if not ent.get("title"):
                 ent["title"] = _one_line(txt, 60)
             ent["last_user"] = _clip(txt, 1200)
-            ent["state"] = "running"
-            ent["reason"] = ""
-            ent["terminal"] = None
-            ent["eval_key"] = ""
-            ent["db_err"] = None
+        ent["state"] = "running"
+        ent["reason"] = ""
+        ent["terminal"] = None
+        ent["eval_key"] = ""
+        ent["db_err"] = None
+        ent["pending"] = {}
         return None
     if role == "assistant":
         txt = _msg_text(d, "assistant")
         if txt:
             ent["assistant"].append(_clip(txt))
             del ent["assistant"][:-MAX_ASSISTANT]
-            ent["db_err"] = None
-        for call in d.get("tool_calls") or []:
-            if not isinstance(call, dict):
-                continue
+        calls = [c for c in (d.get("tool_calls") or []) if isinstance(c, dict)]
+        ent["db_err"] = None
+        ent["terminal"] = None
+        ent["reason"] = ""
+        for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name") or call.get("name") or "tool")[:40]
             args = fn.get("arguments") or {}
@@ -1119,6 +1139,8 @@ def _fold_doubao(ent, d):
                 ent["pending"][cid] = name
                 while len(ent["pending"]) > 5:
                     ent["pending"].pop(next(iter(ent["pending"])), None)
+        # A plain answer with no tool calls ends the turn normally.
+        ent["state"] = "running" if calls or ent.get("pending") else "idle"
         return None
     if role == "tool":
         ent["pending"].pop(str(d.get("tool_call_id") or ""), None)
@@ -1132,6 +1154,10 @@ def _fold_doubao(ent, d):
             ent["db_seq"] = seq
             ent["db_err"] = {"key": f"db:{seq}:{code}", "stop": "error",
                              "code": code, "msg": _one_line(txt, 300), "ts": 0}
+        else:
+            ent["db_err"] = None
+            if not ent.get("pending"):
+                ent["state"] = "idle"
         return None
     return None
 
@@ -1139,6 +1165,12 @@ def _fold_doubao(ent, d):
 def _doubao_settle(ent, since, allow_auto=False):
     err = ent.get("db_err")
     if not err:
+        if ent.get("state") == "candidate" and not ent.get("handoff_id"):
+            ent["state"] = "idle"
+            ent["reason"] = ""
+            ent["terminal"] = None
+            ent["eval_key"] = ""
+            return True
         return False
     err = dict(err)
     err["ts"] = ent.get("last_ts") or _now()
@@ -1153,6 +1185,13 @@ def _doubao_settle(ent, since, allow_auto=False):
         ent["state"] = "candidate"
         ent["reason"] = err["code"] or err["stop"]
     return True
+
+
+def _doubao_title(goal):
+    for line in (goal or "").splitlines():
+        if line.strip():
+            return _one_line(line.strip(), 60)
+    return ""
 
 
 def _tail_meta_doubao(path):
@@ -1178,7 +1217,7 @@ def _tail_meta_doubao(path):
         goal = _doubao_assignment(path)
         if goal:
             ent["last_user"] = goal
-            ent["title"] = _one_line(goal, 60)
+            ent["title"] = ent.get("title") or _doubao_title(goal)
     stop = code = msg = ""
     if ent.get("db_err"):
         stop = "error"
@@ -1238,7 +1277,7 @@ def _scan_doubao(st, since, allow_auto):
             goal = _doubao_assignment(p)
             if goal:
                 ent["last_user"] = goal
-                ent["title"] = _one_line(goal, 60)
+                ent["title"] = _doubao_title(goal)
             files[key] = ent
             changed = True
         if stt.st_size < int(ent.get("offset") or 0):
@@ -1579,7 +1618,7 @@ def _export_history(agent, item):
             goal = _doubao_assignment(item["file"])
             if goal:
                 ent["last_user"] = goal
-                ent["title"] = item.get("title") or _one_line(goal, 60)
+                ent["title"] = item.get("title") or _doubao_title(goal)
         ent["last_ts"] = item.get("ts") or _now()
         _doubao_settle(ent, since=0, allow_auto=False)
     else:
