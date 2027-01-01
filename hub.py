@@ -653,6 +653,50 @@ def handoff_export_md(handoff_id):
     return {"path": path, "text": handoff_brief_text(handoff_id)}
 
 
+def items_export_md(topic=None, agent=None):
+    """Export active memory items (optionally filtered) to exports/ as Markdown."""
+    con = connect()
+    try:
+        where, args = ["i.status='active'", "t.status='active'"], []
+        if topic:
+            where.append("i.topic_id=?")
+            args.append(int(topic))
+        if agent:
+            where.append("i.source_agent=?")
+            args.append(str(agent))
+        cond = " AND ".join(where)
+        rows = con.execute(
+            f"SELECT i.*, t.name AS topic_name FROM items i "
+            f"JOIN topics t ON t.id=i.topic_id WHERE {cond} "
+            f"ORDER BY t.name ASC, i.id DESC",
+            args,
+        ).fetchall()
+    finally:
+        con.close()
+    os.makedirs(EXPORT_DIR, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(EXPORT_DIR, f"memories-{stamp}.md")
+    lines = [
+        "# 记忆库导出",
+        "",
+        f"- 导出时间：{time.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"- 筛选：主题 {'#' + str(topic) if topic else '全部'} · Agent {agent or '全部'}",
+        f"- 共 {len(rows)} 条",
+        "",
+    ]
+    cur_topic = None
+    for r in rows:
+        d = dict(r)
+        if d.get("topic_name") != cur_topic:
+            cur_topic = d.get("topic_name")
+            lines += [f"## {cur_topic or '未归类'}", ""]
+        lines.append(f"- #{d['id']} [{d.get('kind', 'fact')}] {d.get('content', '')}")
+    lines.append("")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return {"path": path, "count": len(rows)}
+
+
 def context_brief(project, task="", agent="unknown"):
     con = connect()
     try:
@@ -728,7 +772,7 @@ def panel_summary():
         con.close()
 
 
-def panel_list(kind, limit=50):
+def panel_list(kind, limit=50, topic=None, agent=None, offset=0):
     con = connect()
     try:
         if kind == "events":
@@ -751,11 +795,25 @@ def panel_list(kind, limit=50):
             rows = con.execute("SELECT * FROM projects ORDER BY id").fetchall()
             return {"projects": [dict(r) for r in rows]}
         elif kind == "items":
+            where, args = ["i.status='active'", "t.status='active'"], []
+            if topic:
+                where.append("i.topic_id=?")
+                args.append(int(topic))
+            if agent:
+                where.append("i.source_agent=?")
+                args.append(str(agent))
+            cond = " AND ".join(where)
+            total = con.execute(
+                f"SELECT COUNT(*) FROM items i JOIN topics t ON t.id=i.topic_id WHERE {cond}", args
+            ).fetchone()[0]
             rows = con.execute(
-                "SELECT i.*, t.name AS topic_name, t.key AS topic_key FROM items i "
-                "JOIN topics t ON t.id=i.topic_id WHERE i.status='active' ORDER BY i.id DESC LIMIT ?", (limit,)
+                f"SELECT i.*, t.name AS topic_name, t.key AS topic_key FROM items i "
+                f"JOIN topics t ON t.id=i.topic_id WHERE {cond} "
+                f"ORDER BY i.id DESC LIMIT ? OFFSET ?",
+                args + [limit, offset],
             ).fetchall()
-            return {"items": [dict(r) for r in rows]}
+            return {"items": [dict(r) for r in rows], "total": total,
+                    "offset": offset, "limit": limit}
         else:
             raise ValueError("unknown list kind")
         return {kind: [dict(r) for r in rows]}

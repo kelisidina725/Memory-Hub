@@ -409,7 +409,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/panel/list":
                 kind = (qs.get("kind") or ["events"])[0]
                 limit = min(int((qs.get("limit") or ["50"])[0]), 500)
-                self._json(200, {"ok": True, **hub.panel_list(kind, limit)})
+                offset = max(int((qs.get("offset") or ["0"])[0] or 0), 0)
+                topic = (qs.get("topic") or [""])[0]
+                agent = (qs.get("agent") or [""])[0]
+                self._json(200, {"ok": True, **hub.panel_list(
+                    kind, limit, topic=topic or None, agent=agent or None, offset=offset)})
                 return
             if path == "/api/settings":
                 self._json(200, {"ok": True, **autostart.info(), "tidy": tidy_public(), "watch": watch_public()})
@@ -473,6 +477,12 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/handoff_export_md":
                 r = hub.handoff_export_md(int(body.get("id") or 0))
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/panel/export_items":
+                topic = str(body.get("topic") or "").strip()
+                agent = str(body.get("agent") or "").strip()
+                r = hub.items_export_md(topic=topic or None, agent=agent or None)
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/open_folder":
