@@ -1,0 +1,124 @@
+# memory-hub
+
+跨 Agent 的共享记忆与任务交接服务（Claude Desktop / OpenCode / WorkBuddy / 夸克 Agent 共用；豆包 Agent 仅会话监听）。
+
+## 组成
+
+| 文件 | 作用 |
+|---|---|
+| `hub.py` | 存储与业务逻辑（SQLite：topics / items / handoffs / events / pending_merges / read_events / tidy_runs） |
+| `kernel.py` | 常驻内核：127.0.0.1:47811 HTTP API + 面板；token 在 `config.json` |
+| `mcp_stdio.py` | MCP stdio 薄壳（7 个工具），内核未运行时自动拉起 |
+| `panel.html` | 本地面板（整合记录 / 读取记录 / 交接卡 / 主题卡 / 待确认合并 / Agent 接入） |
+| `agents.py` | Agent 接入托管：检测四端（WorkBuddy / OpenCode / Claude Desktop / 夸克 Agent）、写入 MCP 条目与带标记的指令块、可移除还原；首次运行自动生成 `agents.json`（本机路径，不入库） |
+| `import_magpie.py` | 导入 magpie 文件记忆库的 125 条 active 记忆 |
+| `ai_tidy.py` / `ai_merge_topics.py` | 语义主题归组与主题合并（模型由 `llm.py` 解析，可手动或定时触发） |
+| `llm.py` | 模型目录：从 magpie 导入供应商与可用模型到 `providers.json` 快照，另支持面板手动添加自定义供应商（`custom_providers.json`，含协议/Base URL/Key/模型，可向上游 `/models` 拉取模型）；magpie 供应商经 magpie 本地网关 `/v1/chat/completions` 调用（网关不可用时对带 `chat` 地址的供应商回退直连），自定义供应商直连自身端点（`chat` 或 `anthropic`）；空=自动（deepseek 下第一个模型，其次首个可用供应商） |
+| `watcher.py` | 五端来源会话监听：WorkBuddy（`~/.workbuddy/projects/**/*.jsonl`）、OpenCode（`~/.local/share/opencode/opencode.db` 只读）、Claude 本地会话（`~/.claude/projects/**/*.jsonl`）、夸克 Agent（`~/AppData/Local/Quark/User Data/quark-agent/*/projects/*/sessions/*/thread-events.jsonl`）、豆包 Agent（`~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl`）；全部只读扫描、默认不自动导出，中断/疑似中断会话在面板手动导出交接卡（返回导出文件路径），另支持历史会话导出、生成接续包、AI 完善 |
+| `app.py` | 统一入口：默认=原生窗口+托盘；`--tray` 静默默认；`--kernel` 内核；`--mcp` MCP 薄壳；`--job <script>` 跑整理脚本 |
+| `memory-hub.exe` | GUI exe（窗口/托盘，单文件约 21MB；由 `build_exe.py` 构建，二进制不入库） |
+| `memory-hub-mcp.exe` | 控制台 exe（MCP stdio，约 10MB；四端 MCP 配置都指向它，二进制不入库） |
+| `paths.py` / `autostart.py` | 路径兼容（源码 / frozen）；开机自启开关（HKCU Run，可随时关） |
+| `build_exe.py` | 重新打包：`python build_exe.py all`（或 `gui` / `mcp`） |
+| `start_kernel.vbs` | 旧版内核启动脚本（自启已改注册表 exe，保留仅兼容） |
+
+数据：`data/hub.db`；导出：`exports/`（交接卡 md、会话摘录）；监听状态：`watcher_state.json`；模型目录快照：`providers.json`（由 magpie 导入，不含 key）；自定义供应商：`custom_providers.json`（含本地填写的 key，仅存本机）；日志：`logs/kernel.log`；配置：`config.json`（port + token + tidy + watch）。以上本机运行数据与私有配置一律不入库（见 `.gitignore`）。
+
+## MCP 工具
+
+`context_brief`（开工/接手一次拉全：交接卡 + 主题记忆 + 最近活动，写读取回执）、
+`handoff_save` / `handoff_load`（六段式交接卡）、
+`memory_search` / `memory_save`（按主题归组，自动查重）、
+`memory_events`（整合记录）、`memory_tidy`（手动整理）。
+
+## 接入位置
+
+四端统一由 `agents.py` 写入（见下节「Agent 接入托管」），配置在 `agents.json`（每端的路径、启用开关、指令注入方式）：
+
+- WorkBuddy：MCP 写在 `~\.workbuddy\mcp.json`；指令以托管块写在 `app-config.json` 的 `personalization.customPrompt`
+- OpenCode：MCP 写在 `~\.config\opencode\opencode.json`；指令以托管块追加在 `~\.config\opencode\AGENTS.md`
+- Claude Desktop：MCP 写在 `~\AppData\Roaming\Claude\claude_desktop_config.json`；指令无文件入口，经 MCP initialize 的 `instructions` 下发
+- 夸克 Agent：MCP 写在 `~\AppData\Local\Quark\User Data\quark-agent\<account>\mcp.json` 与镜像 `~\.quark-agent\mcp.json`（`{"mcpServers":{"memory-hub":{"command":"...","args":[],"env":{"MEMORY_HUB_AGENT":"quark"}}}}`）；指令经 MCP initialize 的 `instructions` 下发，重启夸克后生效
+
+另外 `~\.workbuddy\skills\memory-hub\SKILL.md` 仍保留（WorkBuddy 关键词触发用，不属于托管块）。
+
+## Agent 接入托管（类 magpie 注入）
+
+```bash
+cd <项目目录>
+python agents.py status        # 四端检测 / MCP / 指令块状态（只读）
+python agents.py sync          # 写入或更新（幂等，写前自动备份到 backups\）
+python agents.py sync --agent workbuddy
+python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
+```
+
+- 托管标记：`<!-- memory-hub:begin · 由 memory-hub 托管，sync 会覆盖 -->` … `<!-- memory-hub:end -->`；只替换自己那段，其它内容（含 magpie 的托管块）不动
+- `agents.json`：每端的 `detect` / `mcp`（`mcpServers`、`opencode` 或 `quark-mcp` 三种写法，`mirror_paths` 可同步多个配置文件）/ `instructions`（`markdown-block`、`customPrompt`、`none`）/ `enabled`；身份 `MEMORY_HUB_AGENT` 自动写入每端 MCP 条目的 env
+- `mcp_stdio.py`：未设 `MEMORY_HUB_AGENT` 时用 MCP initialize 的 `clientInfo.name` 兜底作 Agent 身份（小写、空格转连字符）
+- 面板：「Agent 接入」区一键「同步四端」与状态表；接口 `GET /api/panel/agents_config`、`POST /api/panel/agents_sync`（`{"action":"sync"|"remove","agent":"可选"}`）
+- 改完配置需重启对应客户端才生效
+
+## 日常使用
+
+- 启动面板：双击 `memory-hub.exe`（原生窗口，pywebview 加载内嵌面板；数据/配置/日志仍在同目录）
+- 关窗口：隐藏到系统托盘（托盘菜单：显示面板 / 开机自启开关 / 退出）
+- 面板地址：http://127.0.0.1:47811/ （浏览器也能开）
+- 内核：`memory-hub-mcp.exe --kernel`（由 exe 自动拉起）；MCP 调用未连上内核时会自动拉起
+- 开机自启：面板「设置」区开关，或托盘菜单；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\memory-hub`（旧 Startup vbs 已移除）
+- 定时 AI 整理：面板「设置」区（默认关闭）。开关 + 每天几点后 + 供应商/模型下拉 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `hour` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定时间且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，30 分钟后重试
+- 供应商与模型：点「从 magpie 导入」→ `POST /api/settings/models_import` 读取 `~/.config/magpie/providers.json`（未 `off` 且有 key 的供应商）+ magpie 网关 `GET /v1/models`（各供应商实际可用模型与显示名），写入 `memory-hub/providers.json` 快照（只含 id/名称/端点/模型列表，不复制 API key）；面板按供应商→模型两级联动选择，保存值为 `provider/model`，留空=自动
+- 模型调用：优先走 magpie 本地网关 `http://<gateway.json addr>/v1/chat/completions`（OpenAI 兼容，`model` 传完整 `provider/model`，可覆盖只支持 Anthropic `/v1/messages` 的供应商，并沿用 magpie 的路由与限流）；网关连接失败且供应商带 `chat` 地址时回退直连（key 实时取自 magpie `providers.json`）。若网关未启动，Anthropic-only 供应商会明确报错
+- 自定义供应商：面板「设置」区展开「自定义供应商（手动填写 + 拉取模型）」，填写名称、协议（OpenAI 兼容 = `{Base URL}/chat/completions`；Anthropic = `{Base URL}/v1/messages`）、Base URL、API Key（可留空，本地服务用）后点「拉取模型」：沿用 magpie 逻辑请求上游模型列表（OpenAI 兼容试 `Bearer`、`/models` 与 `/v1/models`；Anthropic 试 `x-api-key` + `anthropic-version` 及 `Bearer`），结果填入模型列表文本框可删减，再「保存供应商」。保存后立即出现在供应商/模型下拉里（标「自定义」），模型调用直连该供应商、不经过 magpie；列表支持编辑（Key 留空保持不变）与删除（删除后若当前所选模型失效会自动回退为「自动」）。自定义配置独立于 magpie 导入快照，重新导入 magpie 不会覆盖
+- 四端 MCP 配置已指向 `memory-hub-mcp.exe`（不再依赖 WorkBuddy 的 python 路径）
+- 查状态：`GET /api/status`（带 `x-hub-token` 头）；设置：`GET /api/settings`（`tidy.providers` 为供应商及模型树，`tidy.catalog` 为导入信息，`tidy.custom` 为自定义供应商列表，key 仅返回掩码）、`POST /api/settings/autostart {"enabled":true|false}`、`POST /api/settings/tidy {"on":true|false,"hour":0-23,"model":"provider/model"|""}`、`POST /api/settings/models_import {}`（重新导入 magpie 供应商与模型）
+- 自定义供应商接口：`POST /api/settings/providers/fetch_models {"api":"chat"|"anthropic","base_url":"...","key":"...","id":"可选，编辑时复用已存 key"}` 返回 `{"models":[...],"endpoint":"..."}`；`POST /api/settings/providers/save {"id":"编辑时传","name":"...","api":"chat"|"anthropic","base_url":"...","key":"...","models":["m1"]|"每行一个"}`；`POST /api/settings/providers/delete {"id":"..."}`
+- 会话监听（五端来源，其中四端另有 MCP 接入）：面板「设置」区开关（默认开）+ 「允许额度类中断自动出交接卡」（默认关，不自动导出）；配置存在 `config.json` 的 `watch`（`on` / `auto_handoff` 默认 false / `interval` 默认 30 秒）。内核后台线程轮询五类来源：
+  - WorkBuddy：`~/.workbuddy/projects/**/*.jsonl` 增量读取；自动触发条件为 `acp-terminal-state` 的 `stopReason=error` 且 `error.code` 为 `usage_limit_exceeded` 等额度类错误。
+  - OpenCode：只读连接 `~/.local/share/opencode/opencode.db`（WAL 安全）；自动触发条件为 `idle` 消息 `outcome=failed` 且 `error.type` 为 `provider.free-limit` 等额度类错误（含 `status=429`）；`interrupted` 只标疑似。正文与工具调用取自 `session_part`（text/tool），目标取 `session_v2.directory`。
+  - 夸克：`~/AppData/Local/Quark/User Data/quark-agent/<account>/projects/*/sessions/*/thread-events.jsonl` 增量读取；`turn_completed` 的 `status=error/failed/interrupted/cancelled` 视为终态（`uiErrorCode` 如 `PROVIDER_ERROR` 作为原因），后续真实用户消息/助手输出/工具调用视为恢复；历史错误会话列在「会话监听」，需手动导出。
+  - Claude：`~/.claude/projects/**/*.jsonl` 增量读取（跳过 sidechain，忽略 `isMeta` 本地命令记录；字符串与数组型 user 消息都解析）；`system/api_error` 仅在重试耗尽（`retryAttempt >= maxRetries`）或出现合成错误消息（`isApiErrorMessage` / `model=<synthetic>`）时判为终态，消息尾部匹配 429 / rate limit / quota 等额度类才自动出卡，中间重试不误报；错误后有真实活动（助手输出、工具调用/结果、用户新消息）视为已恢复；`[Request interrupted by user]` 结尾标疑似取消（无错误时也识别）。普通聊天窗口的对话在服务端，本地无法覆盖。
+  - 豆包 Agent：`~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl` 只读增量读取；轨迹无显式终态字段，仅按工具输出错误（如 `DEADLINE_EXCEEDED`、`APPEND_FILE_FAILED`、退出码非 0、429/额度类）、未返回结果的工具调用与 10 分钟无进展判定「疑似中断」，后续真实助手输出或用户消息视为恢复；用户目标优先取轨迹中的 user 消息，缺失时回退同目录 `assignment.md`；豆包永不自动导出，只列候选供手动导出。豆包 MCP 官方插件协议仅支持远程 `streamable-http`/`sse` 且禁止 `localhost`/`127.0.0.1` 与临时隧道，本机也无用户级 `mcp.json`（连接器由云端下发 `connector_id`），故不接入本地 MCP；普通聊天窗口会话在云端，本地无法覆盖。
+  - 默认不自动出卡：中断会话只标记为「疑似中断 · 待导出」并列出；仅在手动勾选「允许额度类中断自动出交接卡」后，才把启用时间点（`watcher_state.json` 的 `since`）之后的新额度类中断自动导出；各来源已有会话只列在「会话监听」（`history`），需手动点「导出交接卡」。
+  - 疑似中断（`internal_error`、`cancelled`、`interrupted`、10 分钟无进展）不自动出卡，等手动导出。
+  - 自动卡带 `source=auto` 与 `session_id`，不顶替人工交接卡，`context_brief` 用 `handoff`（人工优先）+ `handoff_auto` 两个字段返回；同一会话重复中断只更新同一张卡。
+  - 导出：`exports/session-<agent>-<id8>.md` 存会话摘录；`POST /api/handoff_export_md {"id":N}` 生成 `exports/handoff-N.md`；`GET /api/handoff_brief?id=N` 返回可直接粘贴的接续包文本；`POST /api/sessions/ai {"handoff_id":N}` 用当前所选模型补全六段（默认手动触发）。手动导出后消息会显示完整导出路径，并附「打开所在文件夹」链接；会话监听区有「打开导出文件夹」按钮，已导出会话行也有「打开文件夹」按钮。`POST /api/open_folder {"path":"..."}`（留空 = 打开 `exports`）用资源管理器打开并选中对应文件，仅允许 memory-hub 目录内路径。
+  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
+
+## exe 构建
+
+```bash
+cd <项目目录>
+python build_exe.py all        # dist\memory-hub.exe + dist\memory-hub-mcp.exe
+copy dist\memory-hub.exe . & copy dist\memory-hub-mcp.exe .
+```
+
+依赖：`pyinstaller`、`pywebview`（含 pythonnet / clr）、`pystray`、`pillow`（本机已装；WebView2 运行时已在）。`panel.html` 以 `--add-data` 打入两个 exe；数据文件（config.json / data / logs / backups / agents.json）始终在 exe 同目录，升级只需替换 exe。
+
+## 控制面板
+
+`panel.html` 是观测 + 手动触发的操作台：
+
+**观测**
+- 顶部计数卡：主题（记忆归类容器数）/ 记忆条目（实际记忆条数）/ 未完成交接 / 待确认合并 / 整合次数 / 读取记录
+- 全局「Agent 筛选」条：默认全部，选择后联动过滤会话监听、交接卡、记忆条目、Agent 读取状态、读取记录（先选 Agent 再看数据）
+- Agent 读取状态：每个 Agent 读取次数、最近读取时间与动作、是否已读本项目最新交接卡（已读/未读 #id）
+- 待确认合并、交接卡（含六段全文）、整合记录（每次整理一行：时间 + 触发来源 + 整合条数，不展示合并详情）、读取记录（MCP 工具实际调用）、主题卡（记忆的归类容器，不是记忆本身；点击展开其中的记忆条目）、记忆条目（最新 60 条）
+
+**手动触发**（动作以 `panel` 身份记入审计）
+- 运行整理 → `POST /api/panel/tidy`（字符串级去重合并，`memory_tidy`）
+- AI 语义整理 → `POST /api/panel/ai_tidy`（后台线程跑 `ai_tidy.py` → `ai_merge_topics.py` → `memory_tidy`，用设置里选的模型；面板轮询 `/api/status` 的 `ai_tidy` 状态）
+- 新增记忆 → `POST /api/tool/memory_save`
+- 写交接卡 → `POST /api/tool/handoff_save`
+- 交接卡「标记完成 / 重新打开」→ `POST /api/panel/handoff_status`（`open` / `done` / `dropped`）
+- 搜索测试 → `POST /api/tool/memory_search`；续接测试 → `POST /api/tool/context_brief`（模拟接手，看接力包）
+- 确认/拒绝合并 → `POST /api/panel/resolve`
+- 会话监听：`立即扫描` → `POST /api/sessions/scan`；`导出交接卡` → `POST /api/sessions/export`；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）
+- 交接卡列表每条带「复制接续包 / 导出 md」，自动卡带「自动 · 会话id前8位」标记
+
+新增只读接口：`GET /api/panel/agents`、`GET /api/panel/list?kind=items`；`/api/status` 增加 `started_at`、`uptime_sec`、`ai_tidy`。
+
+## 整理策略
+
+- 写入 `memory_save`：与现有条目相似度 ≥ 0.82 视为重复不新增；0.55–0.82 归入候选主题并进入「待确认合并」队列。
+- `memory_tidy`：字符串级重复合并（不删数据，标 `merged`）；每次整理（手动 / AI / 定时 / 确认合并）在 `tidy_runs` 写一行汇总：`at`、`actor`、`total`（整合条数 = 去重合并条数 + 归组迁入其他主题的条数），详情事件仍存 `events` 供 `memory_events` 追溯，但面板只展示汇总。
+- 语义归组（`ai_tidy.py`）与主题合并（`ai_merge_topics.py`）可手动触发，也可由定时任务按设置每天执行一次（成功后写 `tidy.last`；手动执行同样更新）。

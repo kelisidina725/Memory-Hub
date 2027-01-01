@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory Hub · 控制面板</title>
+<style>
+  :root { --bg: #f4f5f7; --card: #fff; --fg: #1c2024; --muted: #6b7280; --line: #e2e5ea; --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --card: #1c2028; --fg: #e6e8ec; --muted: #98a2b3; --line: #2c323c; --accent: #6ea8ff; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 18px 20px 60px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .pill.bad { color: var(--bad); border-color: var(--bad); }
+  .btn { font: inherit; font-size: 12px; padding: 4px 11px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { border-color: var(--accent); color: var(--accent); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .filterbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-bottom: 14px; }
+  .filterbar select { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+  .card .n { font-size: 20px; font-weight: 600; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+  .row { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+  .row:first-of-type { border-top: 0; }
+  .when { flex: 0 0 130px; color: var(--muted); font-size: 11px; padding-top: 1px; }
+  .grow { flex: 1; min-width: 0; }
+  .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); margin-right: 4px; }
+  .tag.ok { color: var(--ok); border-color: var(--ok); }
+  .tag.warn { color: var(--warn); border-color: var(--warn); }
+  .tag.bad { color: var(--bad); border-color: var(--bad); }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; }
+  .pre { white-space: pre-wrap; }
+  .empty { color: var(--muted); padding: 4px 0; }
+  .pend { border: 1px dashed var(--warn); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+  .pend .acts { margin-top: 6px; display: flex; gap: 8px; }
+  /* controls */
+  .ops { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .opmsg { font-size: 12px; margin-top: 8px; color: var(--muted); white-space: pre-wrap; }
+  .opmsg.err { color: var(--bad); }
+  .opmsg.ok { color: var(--ok); }
+  details { border-top: 1px solid var(--line); padding: 8px 0 2px; }
+  details summary { cursor: pointer; font-weight: 600; font-size: 12px; }
+  .form { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; align-items: start; margin: 8px 0 4px; }
+  .form label { color: var(--muted); font-size: 12px; padding-top: 4px; }
+  .form input, .form select, .form textarea { font: inherit; font-size: 12px; width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+  .form textarea { resize: vertical; min-height: 52px; }
+  .form .actions { grid-column: 2; display: flex; gap: 8px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .two > section { margin-bottom: 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; font-weight: 400; padding: 6px 8px 6px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-size: 11px; border-top: 0; }
+  @media (max-width: 860px) { .cards { grid-template-columns: repeat(3, 1fr); } .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Memory Hub · 控制面板</h1>
+    <span id="status" class="pill muted">连接中…</span>
+    <span id="uptime" class="muted" style="font-size:11px"></span>
+    <span class="grow"></span>
+    <label class="muted" style="font-size:11px"><input type="checkbox" id="auto" checked> 自动刷新(15s)</label>
+    <span id="updated" class="muted" style="font-size:11px"></span>
+    <button class="btn" id="refresh">刷新</button>
+  </header>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="filterbar">
+    <span style="font-weight:600">Agent 筛选</span>
+    <select id="agent-filter"><option value="">全部 Agent</option></select>
+    <span id="agent-filter-count" class="muted" style="font-size:11px"></span>
+  </div>
+
+  <section>
+    <h2>设置 <span class="muted" style="font-weight:400">（本机运行选项；自启会在登录后静默启动托盘与内核）</span></h2>
+    <div class="ops">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="set-autostart"> 开机自启（memory-hub 托盘）
+      </label>
+      <span id="set-autostart-msg" class="muted" style="font-size:11px"></span>
+    </div>
+    <div class="ops">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="set-tidy-on"> 每日定时 AI 语义整理
+      </label>
+      <label class="muted" style="font-size:11px">每天
+        <select id="set-tidy-hour"></select> 后
+      </label>
+      <label class="muted" style="font-size:11px">供应商
+        <select id="set-tidy-provider"></select>
+      </label>
+      <label class="muted" style="font-size:11px">模型
+        <select id="set-tidy-model"></select>
+      </label>
+      <button class="btn" id="set-tidy-import" type="button">从 magpie 导入</button>
+      <span id="set-models-msg" class="muted" style="font-size:11px"></span>
+      <span id="set-tidy-msg" class="muted" style="font-size:11px"></span>
+    </div>
+    <details id="custom-prov">
+      <summary>自定义供应商（手动填写 + 拉取模型）</summary>
+      <div class="form">
+        <label for="cp-name">名称</label>
+        <input id="cp-name" placeholder="例如：我的中转" autocomplete="off">
+        <label for="cp-api">协议</label>
+        <select id="cp-api">
+          <option value="chat">OpenAI 兼容（POST {Base URL}/chat/completions）</option>
+          <option value="anthropic">Anthropic（POST {Base URL}/v1/messages）</option>
+        </select>
+        <label for="cp-base">Base URL</label>
+        <input id="cp-base" placeholder="https://api.example.com/v1" autocomplete="off">
+        <label for="cp-key">API Key</label>
+        <input id="cp-key" type="password" placeholder="sk-...（可留空，本地服务可不填）" autocomplete="off">
+        <label for="cp-models">模型列表</label>
+        <textarea id="cp-models" rows="5" placeholder="每行一个模型 ID；可点「拉取模型」自动填充后删减"></textarea>
+        <div class="actions">
+          <button class="btn" id="cp-fetch" type="button">拉取模型</button>
+          <button class="btn primary" id="cp-save" type="button">保存供应商</button>
+          <button class="btn" id="cp-reset" type="button">清空/取消编辑</button>
+          <span id="cp-msg" class="muted" style="font-size:11px"></span>
+        </div>
+      </div>
+      <div id="cp-list" style="margin-top:6px"></div>
+    </details>
+    <div class="ops">
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="set-watch-on"> 会话监听（只读扫描五端会话来源，不自动导出）
+      </label>
+      <label class="muted" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11px">
+        <input type="checkbox" id="set-watch-auto"> 允许额度类中断自动出交接卡（默认关）
+      </label>
+      <span id="set-watch-msg" class="muted" style="font-size:11px"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>手动操作 <span class="muted" style="font-weight:400">（面板触发的动作以 panel 身份记入审计）</span></h2>
+    <div class="ops">
+      <button class="btn primary" id="op-tidy">运行整理（去重合并）</button>
+      <button class="btn primary" id="op-ai">AI 语义整理（归组 + 合并主题）</button>
+      <button class="btn" id="op-reload">刷新数据</button>
+      <span id="ai-state" class="pill muted">AI 整理：空闲</span>
+    </div>
+    <div id="op-msg" class="opmsg"></div>
+
+    <details>
+      <summary>新增记忆</summary>
+      <div class="form">
+        <label>项目</label><input id="m-project" placeholder="项目路径或名称（留空 = 全局）">
+        <label>正文</label><textarea id="m-text" placeholder="一条长期有效的事实 / 偏好 / 决策 / 踩坑"></textarea>
+        <label>类型</label>
+        <select id="m-kind">
+          <option value="fact">fact（事实）</option>
+          <option value="preference">preference（偏好）</option>
+          <option value="decision">decision（决策）</option>
+          <option value="pitfall">pitfall（踩坑）</option>
+          <option value="persona">persona（角色）</option>
+        </select>
+        <label>主题键</label><input id="m-key" placeholder="可选，如 dog-testing；留空自动归组">
+        <label>原因</label><input id="m-why" placeholder="可选：为什么记这条">
+        <div class="actions"><button class="btn primary" id="m-save">保存记忆</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>写交接卡</summary>
+      <div class="form">
+        <label>项目</label><input id="h-project" placeholder="项目路径或名称">
+        <label>目标</label><input id="h-goal" placeholder="这一轮要达成什么">
+        <label>已完成</label><textarea id="h-done"></textarea>
+        <label>下一步</label><textarea id="h-next"></textarea>
+        <label>关键决策</label><textarea id="h-dec"></textarea>
+        <label>改动文件</label><textarea id="h-files"></textarea>
+        <label>未决问题</label><textarea id="h-open"></textarea>
+        <div class="actions"><button class="btn primary" id="h-save">写入交接卡</button></div>
+      </div>
+    </details>
+
+    <details>
+      <summary>搜索测试 / 续接测试</summary>
+      <div class="form">
+        <label>项目</label><input id="t-project" placeholder="项目路径或名称（测试全局可留空）">
+        <label>关键词 / 任务</label><input id="t-query" placeholder="搜索：关键词；续接：接手任务描述">
+        <div class="actions">
+          <button class="btn" id="t-search">搜索记忆</button>
+          <button class="btn" id="t-brief">模拟 context_brief（看接力包）</button>
+        </div>
+      </div>
+      <div id="t-result" class="pre mono" style="margin-top:6px"></div>
+    </details>
+  </section>
+
+  <section>
+    <h2>会话监听 <span class="muted" style="font-weight:400">（只读扫描 WorkBuddy / OpenCode / Claude / 夸克 / 豆包五端会话记录；默认不自动出卡，疑似中断会话在列表中手动导出；豆包仅覆盖其 Agent 模式本地轨迹）</span></h2>
+    <div class="ops">
+      <button class="btn primary" id="watch-scan">立即扫描</button>
+      <button class="btn" id="open-exports" type="button">打开导出文件夹</button>
+      <span id="watch-msg" class="opmsg" style="margin:0"></span>
+    </div>
+    <div id="sessions"></div>
+    <textarea id="copy-fallback" class="mono" style="display:none;width:100%;height:120px;margin-top:8px" placeholder="剪贴板不可用时，手动全选复制这段文本"></textarea>
+  </section>
+
+  <section>
+    <h2>Agent 接入 <span class="muted" style="font-weight:400">（统一托管：agents.py 写入 MCP 条目与带标记的指令块；改完需重启对应客户端）</span></h2>
+    <div class="ops">
+      <button class="btn primary" id="ac-sync">同步四端（写入 / 更新）</button>
+      <button class="btn" id="ac-check">重新检查</button>
+    </div>
+    <div id="agents-config"></div>
+  </section>
+
+  <section>
+    <h2>Agent 读取状态 <span class="muted" style="font-weight:400">（谁读过、何时读、是否已读最新交接卡）</span></h2>
+    <div id="agents"></div>
+  </section>
+
+  <section>
+    <h2>待确认合并 <span class="muted" style="font-weight:400">（自动整合的中置信候选，点确认后并入已有条目）</span></h2>
+    <div id="pending"></div>
+  </section>
+
+  <section>
+    <h2>交接卡 <span class="muted" style="font-weight:400">（open = 待接手；done = 已完成）</span></h2>
+    <div id="handoffs"></div>
+  </section>
+
+  <div class="two">
+    <section>
+      <h2>整合记录（每次整理的时间与整合条数）</h2>
+      <div id="events"></div>
+    </section>
+    <section>
+      <h2>读取记录（MCP 工具实际调用；含接入验证时的测试调用）</h2>
+      <div id="reads"></div>
+    </section>
+  </div>
+
+  <section style="margin-top:14px">
+    <h2>主题卡（记忆的归类容器，不是记忆本身；点击主题名展开其中的记忆条目）</h2>
+    <div id="topics"></div>
+  </section>
+
+  <section>
+    <h2>记忆条目 <span class="muted" style="font-weight:400">（最新 60 条 active）</span></h2>
+    <div id="items"></div>
+  </section>
+</div>
+<script>
+const TOKEN = document.querySelector('meta[name="hub-token"]')?.content || '';
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (ms) => { if (!ms) return '-'; const d = new Date(Number(ms)); return d.toLocaleString('zh-CN', { hour12: false }); };
+const fmtUptime = (s) => {
+  if (s == null) return '';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return '内核已运行 ' + (h ? h + '时' : '') + m + '分' + sec + '秒';
+};
+let aiWasRunning = false;
+const KNOWN_AGENTS = ['workbuddy', 'opencode', 'claude-desktop', 'claude', 'quark', 'doubao'];
+let agentFilter = '';
+let hubData = {};
+
+function pickRows(rows, key) {
+  if (!agentFilter) return rows || [];
+  return (rows || []).filter(r => (r[key] || '') === agentFilter);
+}
+function syncAgentFilter() {
+  const sel = $('#agent-filter');
+  const set = new Set(KNOWN_AGENTS);
+  const add = (rows, key) => (rows || []).forEach(r => { if (r[key]) set.add(r[key]); });
+  add(hubData.sessions, 'agent');
+  add(hubData.handoffs, 'agent_from');
+  add(hubData.items, 'source_agent');
+  add(hubData.reads, 'agent');
+  add(hubData.ag, 'agent');
+  const order = [...set].sort((a, b) => {
+    const ia = KNOWN_AGENTS.indexOf(a), ib = KNOWN_AGENTS.indexOf(b);
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+  if (agentFilter && !order.includes(agentFilter)) agentFilter = '';
+  sel.innerHTML = '<option value="">全部 Agent</option>' + order.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('');
+  sel.value = agentFilter;
+  sel.onchange = () => { agentFilter = sel.value; applyAgentFilter(); };
+}
+function applyAgentFilter() {
+  renderSessions(hubData.sessions || {});
+  renderAgents(hubData.ag || {});
+  renderHandoffs(hubData.handoffs || []);
+  renderItems(hubData.items || []);
+  renderReads(hubData.reads || []);
+  $('#agent-filter-count').textContent = agentFilter
+    ? `当前：${agentFilter} · 会话 ${pickRows(hubData.sessions?.sessions, 'agent').length} / 交接卡 ${pickRows(hubData.handoffs, 'agent_from').length} / 记忆 ${pickRows(hubData.items, 'source_agent').length} / 读取 ${pickRows(hubData.reads, 'agent').length}`
+    : '默认全部 · 作用于会话监听、交接卡、记忆条目、Agent 读取状态、读取记录';
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || 'GET',
+    headers: { accept: 'application/json', 'x-hub-token': TOKEN, ...(opts.body ? { 'content-type': 'application/json' } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function attachOpenLink(el, path) {
+  if (!path) return;
+  const a = document.createElement('a');
+  a.href = '#';
+  a.textContent = '打开所在文件夹';
+  a.style.marginLeft = '6px';
+  a.onclick = async (ev) => {
+    ev.preventDefault();
+    try {
+      const d = await api('/api/open_folder', { method: 'POST', body: { path } });
+      el.textContent = '已打开：' + (d.opened || path);
+      el.className = 'opmsg ok';
+    } catch (err) {
+      const msg = '打开失败：' + err.message;
+      if (el.id === 'watch-msg') watchMsg(msg, 'err'); else opMsg(msg, 'err');
+    }
+  };
+  el.appendChild(a);
+}
+
+function opMsg(text, cls = '', linkPath = '') {
+  const el = $('#op-msg');
+  el.textContent = text;
+  el.className = 'opmsg ' + cls;
+  attachOpenLink(el, linkPath);
+}
+
+function renderSettings(s) {
+  const box = $('#set-autostart');
+  if (document.activeElement !== box) box.checked = !!s.autostart;
+  $('#set-autostart-msg').textContent = s.autostart ? ('已开启：' + (s.target || '')) : '未开启';
+  const t = s.tidy || {};
+  const on = $('#set-tidy-on');
+  if (document.activeElement !== on) on.checked = !!t.on;
+  const hour = $('#set-tidy-hour');
+  if (!hour.options.length) {
+    hour.innerHTML = Array.from({ length: 24 }, (_, i) => `<option value="${i}">${String(i).padStart(2, '0')}:00</option>`).join('');
+  }
+  if (document.activeElement !== hour) hour.value = String(t.hour ?? 3);
+  window._tidy = t;
+  const provSel = $('#set-tidy-provider');
+  const sel = $('#set-tidy-model');
+  const providers = t.providers || [];
+  const spec = t.model || '';
+  const slash = spec.indexOf('/');
+  const curPid = slash > 0 ? spec.slice(0, slash) : '';
+  const cat = t.catalog || {};
+  $('#set-models-msg').textContent = cat.imported_at
+    ? `已导入 ${cat.providers || 0} 个供应商 / ${cat.models || 0} 个模型 · ${String(cat.imported_at).replace('T', ' ')}`
+    : '尚未导入 magpie 供应商配置';
+  if (document.activeElement !== provSel) {
+    const pops = ['<option value="">自动</option>'].concat(providers.map(p =>
+      `<option value="${esc(p.id)}">${esc(p.name === p.id ? p.id : p.name + '（' + p.id + '）')}${p.custom ? ' · 自定义' : ''}</option>`));
+    if (curPid && !providers.some(p => p.id === curPid)) {
+      pops.push(`<option value="${esc(curPid)}">${esc(curPid)}（当前不可用）</option>`);
+    }
+    provSel.innerHTML = pops.join('');
+    provSel.value = curPid || '';
+  }
+  const activePid = provSel.value || curPid;
+  if (document.activeElement !== sel) {
+    let opts;
+    if (!activePid) {
+      opts = ['<option value="">自动（默认模型）</option>'];
+    } else {
+      const prov = providers.find(p => p.id === activePid);
+      const models = prov ? (prov.models || []) : [];
+      opts = models.map(m =>
+        `<option value="${esc(m.id)}">${esc(m.name || m.model)} · ${esc(m.id)}</option>`);
+      if (!models.length) opts = ['<option value="">（该供应商暂无可用模型）</option>'];
+      if (spec && curPid === activePid && !models.some(m => m.id === spec)) {
+        opts.push(`<option value="${esc(spec)}">${esc(spec)}（当前不可用）</option>`);
+      }
+    }
+    sel.innerHTML = opts.join('');
+    sel.value = spec || '';
+  }
+  const parts = [];
+  if (t.last) parts.push('上次成功 ' + String(t.last).replace('T', ' '));
+  if (t.last_model) parts.push('模型 ' + t.last_model);
+  if (t.last_result === 'failed' && t.last_error) parts.push('失败：' + String(t.last_error).slice(0, 80));
+  $('#set-tidy-msg').textContent = parts.join(' · ') || '尚未运行过';
+  const w = s.watch || {};
+  const won = $('#set-watch-on');
+  if (document.activeElement !== won) won.checked = !!w.on;
+  const wauto = $('#set-watch-auto');
+  if (document.activeElement !== wauto) wauto.checked = !!w.auto_handoff;
+  $('#set-watch-msg').textContent = w.on
+    ? `已启用 · 每 ${w.interval || 30} 秒扫描` + (w.since ? ` · 起点 ${String(w.since).replace('T', ' ')}` : '')
+    : '已关闭';
+  renderCustomProviders(t.custom || []);
+}
+
+function resetCustomForm() {
+  window._cpEditId = '';
+  $('#cp-name').value = '';
+  $('#cp-api').value = 'chat';
+  $('#cp-base').value = '';
+  $('#cp-key').value = '';
+  $('#cp-key').placeholder = 'sk-...（可留空，本地服务可不填）';
+  $('#cp-models').value = '';
+  $('#cp-msg').textContent = '';
+}
+
+function renderCustomProviders(list) {
+  const box = $('#cp-list');
+  if (!box) return;
+  window._cpList = list;
+  box.innerHTML = list.length ? list.map(p => `
+    <div class="row">
+      <div class="grow">
+        <span class="tag">${esc(p.name || p.id)}</span>
+        <span class="tag">${p.api === 'anthropic' ? 'Anthropic' : 'OpenAI 兼容'}</span>
+        <span class="muted mono">${esc(p.id)}</span>
+        <div class="muted mono" style="margin-top:2px">${esc(p.base_url)} · ${(p.models || []).length} 个模型${p.has_key ? ' · 密钥 ' + esc(p.key_masked) : ' · 无密钥'}</div>
+        <button class="btn" style="float:right" data-cp-del="${esc(p.id)}">删除</button>
+        <button class="btn" style="float:right;margin-right:6px" data-cp-edit="${esc(p.id)}">编辑</button>
+      </div>
+    </div>`).join('') : '<div class="empty">暂无自定义供应商</div>';
+  box.querySelectorAll('[data-cp-edit]').forEach(b => b.onclick = () => {
+    const p = (window._cpList || []).find(x => x.id === b.dataset.cpEdit);
+    if (!p) return;
+    window._cpEditId = p.id;
+    $('#cp-name').value = p.name || '';
+    $('#cp-api').value = p.api || 'chat';
+    $('#cp-base').value = p.base_url || '';
+    $('#cp-key').value = '';
+    $('#cp-key').placeholder = p.has_key ? `已保存（${p.key_masked}），留空保持不变` : '未设置（可留空）';
+    $('#cp-models').value = (p.models || []).join('\n');
+    $('#cp-msg').textContent = `正在编辑 ${p.name || p.id}，修改后点「保存供应商」`;
+    const det = $('#custom-prov');
+    if (det) det.open = true;
+  });
+  box.querySelectorAll('[data-cp-del]').forEach(b => b.onclick = async () => {
+    const p = (window._cpList || []).find(x => x.id === b.dataset.cpDel);
+    if (!confirm(`删除自定义供应商「${(p && (p.name || p.id)) || b.dataset.cpDel}」？`)) return;
+    try {
+      await api('/api/settings/providers/delete', { method: 'POST', body: { id: b.dataset.cpDel } });
+      if (window._cpEditId === b.dataset.cpDel) resetCustomForm();
+      await load();
+    } catch (err) { $('#cp-msg').textContent = '删除失败：' + err.message; }
+  });
+}
+
+function renderSummary(s) {
+  const c = s.counts || {};
+  const cards = [['主题', c.topics], ['记忆条目', c.items], ['未完成交接', c.handoffs_open], ['待确认合并', c.pending], ['整合次数', c.tidy_runs], ['读取记录', c.reads]];
+  $('#cards').innerHTML = cards.map(([k, v]) => `<div class="card"><div class="n">${v ?? 0}</div><div class="muted">${k}</div></div>`).join('');
+  const p = s.pending || [];
+  $('#pending').innerHTML = p.length ? p.map(r => `
+    <div class="pend">
+      <div><span class="tag warn">相似 ${r.similarity}</span><span class="tag">${esc(r.topic_name || '')}</span><span class="muted">#${r.new_item_id} 与 #${r.target_item_id}</span></div>
+      <div class="pre mono">新：#${r.new_item_id} ${esc(r.new_content || '')}\n旧：#${r.target_item_id} ${esc(r.target_content || '')}</div>
+      <div class="acts">
+        <button class="btn primary" data-pend="${r.id}" data-accept="1">确认合并</button>
+        <button class="btn" data-pend="${r.id}" data-accept="0">拒绝</button>
+      </div>
+    </div>`).join('') : '<div class="empty">没有待确认的合并</div>';
+  document.querySelectorAll('[data-pend]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await api('/api/panel/resolve', { method: 'POST', body: { id: Number(b.dataset.pend), accept: b.dataset.accept === '1' } });
+      await load();
+    } catch (e) { opMsg('操作失败：' + e.message, 'err'); b.disabled = false; }
+  });
+}
+
+function renderAgents(as) {
+  const rows = pickRows(as.agents || [], 'agent');
+  if (!rows.length) { $('#agents').innerHTML = '<div class="empty">暂无 Agent 读取记录</div>'; return; }
+  const lh = as.latest_handoff;
+  $('#agents').innerHTML = `
+    <table>
+      <thead><tr><th>Agent</th><th>读取次数</th><th>最近读取</th><th>最近动作</th><th>已读最新交接卡</th></tr></thead>
+      <tbody>${rows.map(a => `
+        <tr>
+          <td><span class="tag">${esc(a.agent)}</span></td>
+          <td>${a.reads}</td>
+          <td>${fmt(a.last_at)}</td>
+          <td>${esc(a.last_tool)} <span class="muted">${esc((a.last_query || '').slice(0, 40))}</span></td>
+          <td>${a.ref_handoff_id ? (a.handoff_seen ? `<span class="tag ok">已读 #${a.ref_handoff_id}</span>` : `<span class="tag warn">未读 #${a.ref_handoff_id}</span>`) : '<span class="muted">无未完成交接</span>'}</td>
+        </tr>`).join('')}</tbody>
+    </table>
+    ${lh ? `<div class="muted" style="font-size:11px;margin-top:6px">最新未完成交接卡：#${lh.id} · ${esc(lh.project_name || '')} · 创建于 ${fmt(lh.created_at)}</div>` : ''}`;
+}
+
+function renderAgentsConfig(cfg) {
+  const rows = cfg.agents || [];
+  const yn = (b) => b ? '<span class="tag ok">已配置</span>' : '<span class="tag warn">未配置</span>';
+  $('#agents-config').innerHTML = `<table>
+    <thead><tr><th>Agent</th><th>检测</th><th>MCP 条目</th><th>指令注入</th><th>说明</th></tr></thead>
+    <tbody>${rows.map(a => `<tr>
+      <td><span class="tag">${esc(a.name)}</span><span class="muted mono">${esc(a.id)}</span></td>
+      <td>${a.detected ? '<span class="tag ok">已检测</span>' : '<span class="tag">未检测到</span>'}</td>
+      <td>${yn(a.mcp)}</td>
+      <td>${a.instructions ? '<span class="tag ok">已注入</span>' : '<span class="tag warn">未注入</span>'}</td>
+      <td class="muted">${esc(a.note || (a.legacy ? '旧手动内容待接管' : ''))}</td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
+function renderEvents(runs) {
+  const label = (a) => ({
+    'panel': '手动整理', 'panel-ai': 'AI 整理', 'scheduled-ai': '定时 AI 整理',
+    'user': '确认合并', 'confirm': '确认合并',
+  }[a] || (a || '整理'));
+  $('#events').innerHTML = runs.length ? runs.map(r => `
+    <div class="row"><div class="when">${fmt(r.at)}</div><div class="grow">
+      <span class="tag">${esc(label(r.actor))}</span>
+      <span>整合 ${r.total ?? 0} 条记录</span>
+    </div></div>`).join('') : '<div class="empty">暂无整合记录</div>';
+}
+
+function renderReads(reads) {
+  const list = pickRows(reads || [], 'agent');
+  $('#reads').innerHTML = list.length ? list.map(r => `
+    <div class="row"><div class="when">${fmt(r.at)}</div><div class="grow">
+      <span class="tag">${esc(r.agent || '?')}</span><span class="tag">${esc(r.tool)}</span>
+      <span>${esc(r.query || '')}</span>
+      <span class="muted mono"> → ${esc((r.returned || '-').slice(0, 60))}</span>
+    </div></div>`).join('') : '<div class="empty">暂无读取记录</div>';
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch (e) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove(); return ok;
+  } catch (e) { return false; }
+}
+
+function showFallback(t) {
+  const box = $('#copy-fallback');
+  box.value = t; box.style.display = 'block'; box.focus(); box.select();
+}
+
+function sessStateTag(s) {
+  if (s.state === 'exported') return `<span class="tag ok">已导出 #${s.handoff_id}</span>`;
+  if (s.state === 'candidate') return `<span class="tag warn">疑似中断 · 待导出</span>`;
+  if (s.state === 'history') return '<span class="tag">历史</span>';
+  if (s.state === 'running') return '<span class="tag ok">进行中</span>';
+  return '<span class="tag">已结束</span>';
+}
+
+function renderSessions(d) {
+  const rows = pickRows(d.sessions || [], 'agent');
+  const box = $('#sessions');
+  if (!rows.length) { box.innerHTML = `<div class="empty">${agentFilter ? '当前筛选下暂无会话记录' : '尚未发现会话记录'}</div>`; return; }
+  box.innerHTML = `<table>
+    <thead><tr><th>会话</th><th>最近活动</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>${rows.map(s => {
+      const sid = s.handoff_id;
+      const acts = [];
+      if (sid) {
+        acts.push(`<button class="btn" data-brief="${sid}">复制接续包</button>`);
+        acts.push(`<button class="btn" data-md="${sid}">导出 md</button>`);
+        acts.push(`<button class="btn" data-ai="${sid}">AI 完善</button>`);
+      } else if (s.state === 'candidate' || s.state === 'history') {
+        acts.push(`<button class="btn primary" data-sess-export="${esc(s.session_id)}">导出交接卡</button>`);
+      }
+      if (s.export_path) {
+        acts.push(`<button class="btn" data-open-dir="${esc(s.export_path)}">打开文件夹</button>`);
+      }
+      const proj = (s.project || '').replace(/\\/g, '/');
+      return `<tr>
+        <td><div>${esc(s.title || '(无标题)')}</div>
+            <div class="muted mono">${esc(s.agent)} · ${esc(s.session_id.slice(0, 8))}${proj ? ' · ' + esc(proj.split('/').slice(-2).join('/')) : ''}</div></td>
+        <td>${fmt(s.last_ts)}</td>
+        <td>${sessStateTag(s)}${s.reason_label ? ` <span class="tag">${esc(s.reason_label)}</span>` : ''}${s.export_error ? `<div class="muted" style="font-size:11px">${esc(s.export_error)}</div>` : ''}</td>
+        <td>${acts.join(' ') || '<span class="muted">—</span>'}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+  box.querySelectorAll('[data-sess-export]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api('/api/sessions/export', { method: 'POST', body: { session_id: b.dataset.sessExport } });
+      watchMsg(`已导出交接卡 #${r.handoff_id}` + (r.existing ? '（已存在）' : ''), 'ok', r.path || '');
+      await load();
+    } catch (e) { watchMsg('导出失败：' + e.message, 'err'); b.disabled = false; }
+  });
+  box.querySelectorAll('[data-open-dir]').forEach(b => b.onclick = async () => {
+    try {
+      const d = await api('/api/open_folder', { method: 'POST', body: { path: b.dataset.openDir } });
+      watchMsg('已打开：' + (d.opened || b.dataset.openDir), 'ok');
+    } catch (e) { watchMsg('打开失败：' + e.message, 'err'); }
+  });
+  box.querySelectorAll('[data-brief]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api('/api/handoff_brief?id=' + b.dataset.brief);
+      const ok = await copyText(r.text);
+      if (ok) watchMsg(`交接卡 #${b.dataset.brief} 的接续包已复制，可直接粘贴给新 Agent`, 'ok');
+      else { showFallback(r.text); watchMsg('剪贴板不可用：已在上方文本框选中，请手动 Ctrl+C', 'err'); }
+    } catch (e) { watchMsg('生成接续包失败：' + e.message, 'err'); }
+  });
+  box.querySelectorAll('[data-md]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api('/api/handoff_export_md', { method: 'POST', body: { id: Number(b.dataset.md) } });
+      watchMsg('已导出：' + r.path, 'ok', r.path);
+    } catch (e) { watchMsg('导出 md 失败：' + e.message, 'err'); }
+  });
+  box.querySelectorAll('[data-ai]').forEach(b => b.onclick = async () => {
+    const old = b.textContent; b.disabled = true; b.textContent = 'AI 处理中…';
+    try {
+      await api('/api/sessions/ai', { method: 'POST', body: { handoff_id: Number(b.dataset.ai) } });
+      watchMsg(`交接卡 #${b.dataset.ai} 已由 AI 完善`, 'ok');
+      await load();
+    } catch (e) { watchMsg('AI 完善失败：' + e.message, 'err'); b.disabled = false; b.textContent = old; }
+  });
+}
+
+function watchMsg(text, cls = '', linkPath = '') {
+  const el = $('#watch-msg');
+  el.textContent = text;
+  el.className = 'opmsg ' + cls;
+  el.style.margin = '0';
+  attachOpenLink(el, linkPath);
+}
+
+function renderHandoffs(hs) {
+  const list = pickRows(hs || [], 'agent_from');
+  $('#handoffs').innerHTML = list.length ? list.map(h => `
+    <div class="row"><div class="when">${fmt(h.created_at)}</div><div class="grow">
+      <span class="tag ${h.status === 'open' ? 'ok' : ''}">#${h.id} · ${esc(h.status)}</span>
+      <span class="tag">${esc(h.project_name || '-')}</span><span class="tag">${esc(h.agent_from || '-')}</span>
+      ${h.source === 'auto' ? `<span class="tag warn">自动${h.session_id ? ' · ' + esc(String(h.session_id).slice(0, 8)) : ''}</span>` : '<span class="tag">人工</span>'}
+      ${h.status === 'open'
+        ? `<button class="btn" style="float:right" data-ho="${h.id}" data-st="done">标记完成</button>`
+        : (h.status === 'done' || h.status === 'dropped'
+          ? `<button class="btn" style="float:right" data-ho="${h.id}" data-st="open">重新打开</button>` : '')}
+      <button class="btn" style="float:right;margin-right:6px" data-ho-brief="${h.id}">复制接续包</button>
+      <button class="btn" style="float:right;margin-right:6px" data-ho-md="${h.id}">导出 md</button>
+      <div class="pre">目标：${esc(h.goal)}\n已完成：${esc(h.done || '-')}\n下一步：${esc(h.next_steps || '-')}\n决策：${esc(h.decisions || '-')}\n文件：${esc(h.files || '-')}\n未决：${esc(h.open_questions || '-')}</div>
+    </div></div>`).join('') : '<div class="empty">暂无交接卡</div>';
+  document.querySelectorAll('[data-ho]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await api('/api/panel/handoff_status', { method: 'POST', body: { id: Number(b.dataset.ho), status: b.dataset.st } });
+      await load();
+    } catch (e) { opMsg('操作失败：' + e.message, 'err'); b.disabled = false; }
+  });
+  document.querySelectorAll('[data-ho-brief]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api('/api/handoff_brief?id=' + b.dataset.hoBrief);
+      const ok = await copyText(r.text);
+      if (!ok) showFallback(r.text);
+      opMsg(ok ? `交接卡 #${b.dataset.hoBrief} 的接续包已复制` : '剪贴板不可用：已选中上方文本框，请手动 Ctrl+C', ok ? 'ok' : 'err');
+    } catch (e) { opMsg('生成接续包失败：' + e.message, 'err'); }
+  });
+  document.querySelectorAll('[data-ho-md]').forEach(b => b.onclick = async () => {
+    try {
+      const r = await api('/api/handoff_export_md', { method: 'POST', body: { id: Number(b.dataset.hoMd) } });
+      opMsg('已导出：' + r.path, 'ok', r.path);
+    } catch (e) { opMsg('导出失败：' + e.message, 'err'); }
+  });
+}
+
+function renderTopics(ts) {
+  $('#topics').innerHTML = ts.length ? ts.map(t => `
+    <div class="row"><div class="when">${fmt(t.updated_at)}</div><div class="grow">
+      <a href="#" class="topic-link" data-topic="${t.id}" style="color:var(--accent);text-decoration:none">${esc(t.name)}</a>
+      <span class="tag">${t.n} 条</span><span class="muted mono">${esc(t.key)}</span>
+      <div class="topic-items" id="ti-${t.id}"></div>
+    </div></div>`).join('') : '<div class="empty">暂无主题</div>';
+  document.querySelectorAll('.topic-link').forEach(a => a.onclick = async (ev) => {
+    ev.preventDefault();
+    const box = document.getElementById('ti-' + a.dataset.topic);
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    try {
+      const d = await api('/api/topic?id=' + a.dataset.topic);
+      box.innerHTML = d.items.map(i => `<div class="pre mono" style="margin-top:4px">#${i.id} [${esc(i.kind)}] ${esc(i.content)}</div>`).join('');
+    } catch (e) { box.textContent = '加载失败：' + e.message; }
+  });
+}
+
+function renderItems(its) {
+  const list = pickRows(its || [], 'source_agent');
+  $('#items').innerHTML = list.length ? list.map(i => `
+    <div class="row"><div class="when">${fmt(i.updated_at)}</div><div class="grow">
+      <span class="tag">#${i.id}</span><span class="tag">${esc(i.kind)}</span><span class="tag">${esc(i.topic_name || '')}</span>
+      <div class="pre">${esc(i.content)}</div>
+    </div></div>`).join('') : '<div class="empty">暂无记忆条目</div>';
+}
+
+function renderAI(st) {
+  const ai = st.ai_tidy || {};
+  const pill = $('#ai-state');
+  const btn = $('#op-ai');
+  if (ai.running) {
+    pill.textContent = 'AI 整理：运行中（' + (ai.steps || []).join(' → ') + '）';
+    pill.className = 'pill warn';
+    btn.disabled = true;
+  } else {
+    btn.disabled = false;
+    if (ai.ok === true) { pill.textContent = 'AI 整理：上次成功'; pill.className = 'pill ok'; }
+    else if (ai.ok === false) { pill.textContent = 'AI 整理：上次失败'; pill.className = 'pill bad'; }
+    else { pill.textContent = 'AI 整理：空闲'; pill.className = 'pill muted'; }
+  }
+  if (aiWasRunning && !ai.running) {
+    if (ai.ok) opMsg('AI 语义整理完成：\n' + (ai.output || ''), 'ok');
+    else opMsg('AI 语义整理失败：' + (ai.error || '未知错误') + (ai.output ? '\n' + ai.output : ''), 'err');
+    aiWasRunning = false;
+  }
+  if (ai.running) aiWasRunning = true;
+}
+
+async function load() {
+  try {
+    const [st, sum, ag, ev, rd, hf, tp, it, ac, se, ss] = await Promise.all([
+      api('/api/status'), api('/api/panel/summary'), api('/api/panel/agents'),
+      api('/api/panel/list?kind=tidy_runs&limit=40'), api('/api/panel/list?kind=reads&limit=40'),
+      api('/api/panel/list?kind=handoffs&limit=20'), api('/api/panel/list?kind=topics&limit=40'),
+      api('/api/panel/list?kind=items&limit=60'), api('/api/panel/agents_config'),
+      api('/api/settings'), api('/api/sessions'),
+    ]);
+    hubData = { sessions: ss.sessions || [], sum, ag: ag.agents || [], reads: rd.reads || [],
+                handoffs: hf.handoffs || [], items: it.items || [] };
+    renderSettings(se);
+    renderSummary(sum); renderAgentsConfig(ac); renderEvents(ev.tidy_runs || []);
+    renderTopics(tp.topics || []); renderAI(st);
+    syncAgentFilter();
+    applyAgentFilter();
+    $('#status').textContent = '运行中'; $('#status').className = 'pill ok';
+    $('#uptime').textContent = fmtUptime(st.uptime_sec);
+    $('#updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    if (st.ai_tidy && st.ai_tidy.running) setTimeout(load, 2500);
+  } catch (e) {
+    $('#status').textContent = '不可用：' + e.message; $('#status').className = 'pill bad';
+  }
+}
+
+async function post(path, body, okText) {
+  opMsg('执行中…');
+  try {
+    const d = await api(path, { method: 'POST', body });
+    opMsg(okText(d), 'ok');
+    await load();
+    return d;
+  } catch (e) {
+    opMsg('失败：' + e.message, 'err');
+    return null;
+  }
+}
+
+  $('#ac-sync').onclick = () => post('/api/panel/agents_sync', { action: 'sync' }, d => {
+  const lines = (d.results || []).map(r => `${r.name}: ${r.actions.join('；')}` + (r.errors && r.errors.length ? '；错误 ' + r.errors.join('；') : ''));
+  return '同步完成\n' + lines.join('\n') + '\n改动后请重启对应客户端使配置生效。';
+});
+$('#set-autostart').onchange = async (e) => {
+  const want = e.target.checked;
+  try {
+    const d = await api('/api/settings/autostart', { method: 'POST', body: { enabled: want } });
+    $('#set-autostart').checked = d.autostart;
+    $('#set-autostart-msg').textContent = d.autostart ? ('已开启：' + d.target) : '已关闭';
+  } catch (err) {
+    $('#set-autostart').checked = !want;
+    $('#set-autostart-msg').textContent = '设置失败：' + err.message;
+  }
+};
+async function saveTidy(patch) {
+  try {
+    await api('/api/settings/tidy', { method: 'POST', body: patch });
+  } catch (err) {
+    opMsg('设置失败：' + err.message, 'err');
+  }
+  await load();
+}
+$('#set-tidy-on').onchange = (e) => saveTidy({ on: e.target.checked });
+$('#set-tidy-hour').onchange = (e) => saveTidy({ hour: Number(e.target.value) });
+$('#set-tidy-provider').onchange = (e) => {
+  const pid = e.target.value;
+  if (!pid) return saveTidy({ model: '' });
+  const prov = (window._tidy?.providers || []).find(p => p.id === pid);
+  const m = prov && (prov.models || [])[0];
+  return saveTidy({ model: m ? m.id : '' });
+};
+$('#set-tidy-model').onchange = (e) => saveTidy({ model: e.target.value });
+$('#set-tidy-import').onclick = async () => {
+  const btn = $('#set-tidy-import');
+  const msg = $('#set-models-msg');
+  btn.disabled = true;
+  msg.textContent = '正在从 magpie 导入…';
+  try {
+    const d = await api('/api/settings/models_import', { method: 'POST', body: {} });
+    msg.textContent = `已导入 ${d.providers} 个供应商 / ${d.models} 个模型` +
+      (d.gateway_ok ? '' : '（未连上网关，模型列表来自 providers.json）');
+    await load();
+  } catch (err) {
+    msg.textContent = '导入失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('#cp-reset').onclick = () => resetCustomForm();
+$('#cp-fetch').onclick = async () => {
+  const btn = $('#cp-fetch');
+  const msg = $('#cp-msg');
+  const base = $('#cp-base').value.trim();
+  if (!base) { msg.textContent = '请先填写 Base URL'; return; }
+  btn.disabled = true;
+  msg.textContent = '正在拉取模型…';
+  try {
+    const body = { api: $('#cp-api').value, base_url: base, key: $('#cp-key').value.trim() };
+    if (window._cpEditId) body.id = window._cpEditId;
+    const d = await api('/api/settings/providers/fetch_models', { method: 'POST', body });
+    $('#cp-models').value = (d.models || []).join('\n');
+    msg.textContent = `拉取到 ${d.count || (d.models || []).length} 个模型（${d.endpoint || ''}），可删减后点「保存供应商」`;
+  } catch (err) {
+    msg.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+$('#cp-save').onclick = async () => {
+  const btn = $('#cp-save');
+  const msg = $('#cp-msg');
+  const payload = {
+    name: $('#cp-name').value.trim(),
+    api: $('#cp-api').value,
+    base_url: $('#cp-base').value.trim(),
+    key: $('#cp-key').value.trim(),
+    models: $('#cp-models').value,
+  };
+  if (window._cpEditId) payload.id = window._cpEditId;
+  if (!payload.name) { msg.textContent = '请填写供应商名称'; return; }
+  if (!payload.base_url) { msg.textContent = '请填写 Base URL'; return; }
+  btn.disabled = true;
+  msg.textContent = '正在保存…';
+  try {
+    const d = await api('/api/settings/providers/save', { method: 'POST', body: payload });
+    const saved = d.provider || {};
+    resetCustomForm();
+    $('#cp-msg').textContent = `已保存：${saved.name || saved.id}（${saved.id}，${(saved.models || []).length} 个模型）`;
+    await load();
+  } catch (err) {
+    msg.textContent = '保存失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+};
+async function saveWatch(patch) {
+  try { await api('/api/settings/watch', { method: 'POST', body: patch }); }
+  catch (err) { watchMsg('设置失败：' + err.message, 'err'); }
+  await load();
+}
+$('#set-watch-on').onchange = (e) => saveWatch({ on: e.target.checked });
+$('#set-watch-auto').onchange = (e) => saveWatch({ auto_handoff: e.target.checked });
+$('#watch-scan').onclick = async () => {
+  const b = $('#watch-scan'); b.disabled = true;
+  watchMsg('扫描中…');
+  try {
+    const r = await api('/api/sessions/scan', { method: 'POST', body: {} });
+    watchMsg(`扫描完成：${(r.sessions || []).length} 个会话`, 'ok');
+    await load();
+  } catch (e) { watchMsg('扫描失败：' + e.message, 'err'); }
+  b.disabled = false;
+};
+$('#open-exports').onclick = async () => {
+  try {
+    const d = await api('/api/open_folder', { method: 'POST', body: {} });
+    watchMsg('已打开导出文件夹：' + d.opened, 'ok');
+  } catch (e) { watchMsg('打开失败：' + e.message, 'err'); }
+};
+$('#ac-check').onclick = load;
+
+$('#refresh').onclick = load;
+$('#op-reload').onclick = load;
+$('#op-tidy').onclick = () => post('/api/panel/tidy', {}, d => `整理完成：合并 ${d.merged} 条，剩余待确认 ${d.pending} 条`);
+$('#op-ai').onclick = async () => {
+  opMsg('已启动 AI 语义整理（模型：' + ($('#set-tidy-model').value || '自动') + '，约 10–60 秒）…');
+  try {
+    const d = await api('/api/panel/ai_tidy', { method: 'POST', body: {} });
+    if (d.started === false) opMsg('AI 整理已在运行中');
+    aiWasRunning = true;
+    await load();
+  } catch (e) { opMsg('启动失败：' + e.message, 'err'); }
+};
+
+$('#m-save').onclick = () => {
+  const text = $('#m-text').value.trim();
+  if (!text) return opMsg('请填写记忆正文', 'err');
+  post('/api/tool/memory_save', {
+    text, project: $('#m-project').value.trim() || undefined, kind: $('#m-kind').value,
+    topic_key: $('#m-key').value.trim() || undefined, why: $('#m-why').value.trim(), agent: 'panel',
+  }, d => `已保存：${d.result.action}（条目 #${d.result.item_id}，主题「${d.result.topic_name}」）`).then((d) => {
+    if (d) { $('#m-text').value = ''; $('#m-why').value = ''; }
+  });
+};
+
+$('#h-save').onclick = () => {
+  const project = $('#h-project').value.trim();
+  const goal = $('#h-goal').value.trim();
+  if (!project || !goal) return opMsg('交接卡至少需要“项目”和“目标”', 'err');
+  post('/api/tool/handoff_save', {
+    project, goal, done: $('#h-done').value, next_steps: $('#h-next').value,
+    decisions: $('#h-dec').value, files: $('#h-files').value, open_questions: $('#h-open').value, agent: 'panel',
+  }, d => `交接卡已写入：#${d.result.handoff_id}（项目 ${d.result.project}）`).then((d) => {
+    if (d) ['#h-goal', '#h-done', '#h-next', '#h-dec', '#h-files', '#h-open'].forEach(s => $(s).value = '');
+  });
+};
+
+$('#t-search').onclick = async () => {
+  const query = $('#t-query').value.trim();
+  if (!query) return opMsg('请输入搜索关键词', 'err');
+  try {
+    const d = await api('/api/tool/memory_search', { method: 'POST', body: {
+      query, project: $('#t-project').value.trim() || undefined, limit: 8, agent: 'panel-search' } });
+    const r = d.result || {};
+    const groups = r.topics || [];
+    $('#t-result').textContent =
+      `关键词：${r.query || query} · 命中 ${r.count ?? 0} 条 / ${groups.length} 组\n` +
+      groups.map(t => `\n【${t.topic_name}】\n` + t.items.map(i => `  #${i.id} [${i.kind}] ${i.content}`).join('\n')).join('');
+    opMsg(`搜索完成：${r.count ?? 0} 条命中`, 'ok');
+    await load();
+  } catch (e) { opMsg('搜索失败：' + e.message, 'err'); }
+};
+
+$('#t-brief').onclick = async () => {
+  try {
+    const d = await api('/api/tool/context_brief', { method: 'POST', body: {
+      project: $('#t-project').value.trim() || undefined,
+      task: $('#t-query').value.trim() || '面板续接测试', agent: 'panel-brief' } });
+    const r = d.result || {};
+    $('#t-result').textContent =
+      `回执：${r.receipt || '-'}\n交接卡：${r.handoff ? '#' + r.handoff.id + ' ' + (r.handoff.goal || '') : '无'}\n主题组：${(r.topics || []).length}\n` +
+      (r.handoff_text ? '\n' + r.handoff_text + '\n' : '') +
+      (r.topics || []).slice(0, 6).map(t => `\n【${t.topic_name}】\n` + t.items.map(i => `  #${i.id} ${i.content}`).join('\n')).join('');
+    opMsg('续接测试完成（读取记录已写入，身份 panel-brief）', 'ok');
+    await load();
+  } catch (e) { opMsg('续接测试失败：' + e.message, 'err'); }
+};
+
+setInterval(() => { if ($('#auto').checked) load(); }, 15000);
+load();
+</script>
+</body>
+</html>

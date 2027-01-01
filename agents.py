@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""memory-hub agent onboarding: inject MCP entry + managed instruction block into each agent's config.
+
+Usage:
+  python agents.py status [--agent id]
+  python agents.py sync   [--agent id]
+  python agents.py remove [--agent id]
+"""
+import argparse
+import json
+import os
+import shutil
+import sys
+import time
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, BASE)
+from paths import BASE as _DATA_BASE  # noqa: E402
+
+BASE = _DATA_BASE
+CFG_PATH = os.path.join(BASE, "agents.json")
+BACKUP_DIR = os.path.join(BASE, "backups")
+SERVER_NAME = "memory-hub"
+BEGIN = "<!-- memory-hub:begin · 由 memory-hub 托管，sync 会覆盖 -->"
+END = "<!-- memory-hub:end -->"
+
+BLOCK = (
+    BEGIN + "\n"
+    "## 共享记忆与任务交接（memory-hub）\n\n"
+    "- 开工、接手任务或用户说「继续上次」：先调用 memory-hub MCP 的 `context_brief`"
+    "（project = 当前项目目录或名称），按返回的交接卡与主题记忆接续。\n"
+    "- 任务收尾、额度将尽或要接力给别的 Agent：调用 `handoff_save` 写六段式交接卡"
+    "（目标 / 已完成 / 下一步 / 关键决策 / 改动文件 / 未决问题）。\n"
+    "- 用户给出长期有效的偏好、规则、事实：用 `memory_save` 保存；不确定旧信息时用 `memory_search` 查。\n"
+    "- 只在有实质结论时写交接卡，不写过程流水账。\n"
+    + END
+)
+
+
+def default_config():
+    home = os.path.expanduser("~")
+    py = os.path.join(home, r".workbuddy\binaries\python\versions\3.13.12\python.exe")
+    if not os.path.exists(py):
+        import sys
+        py = sys.executable
+    quark_root = os.path.join(home, "AppData", "Local", "Quark", "User Data", "quark-agent")
+    quark_mcp = ""
+    if os.path.isdir(quark_root):
+        for name in sorted(os.listdir(quark_root)):
+            cand = os.path.join(quark_root, name, "mcp.json")
+            if os.path.isfile(cand):
+                quark_mcp = cand
+                break
+    if not quark_mcp:
+        quark_mcp = os.path.join(quark_root, "<account>", "mcp.json")
+    return {
+        "python": py,
+        "mcp_script": os.path.join(BASE, "mcp_stdio.py"),
+        "agents": [
+            {
+                "id": "workbuddy", "name": "WorkBuddy", "enabled": True,
+                "detect": os.path.join(home, ".workbuddy"),
+                "mcp": {"kind": "mcpServers", "path": os.path.join(home, ".workbuddy", "mcp.json")},
+                "instructions": {
+                    "kind": "customPrompt",
+                    "path": os.path.join(home, ".workbuddy", "app", "app-config.json"),
+                    "legacy": ["# memory-hub 记忆与交接（WorkBuddy）"],
+                },
+            },
+            {
+                "id": "opencode", "name": "OpenCode", "enabled": True,
+                "detect": os.path.join(home, ".config", "opencode"),
+                "mcp": {"kind": "opencode", "path": os.path.join(home, ".config", "opencode", "opencode.json")},
+                "instructions": {
+                    "kind": "markdown-block",
+                    "path": os.path.join(home, ".config", "opencode", "AGENTS.md"),
+                    "legacy_instructions": ["memory-hub-rules.md"],
+                },
+            },
+            {
+                "id": "claude-desktop", "name": "Claude Desktop", "enabled": True,
+                "detect": os.path.join(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+                "mcp": {"kind": "mcpServers",
+                        "path": os.path.join(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json")},
+                "instructions": {"kind": "none", "note": "经 MCP initialize instructions 下发"},
+            },
+            {
+                "id": "quark", "name": "夸克 Agent", "enabled": True,
+                "detect": os.path.join(home, "AppData", "Local", "Quark", "User Data", "quark-agent"),
+                "mcp": {
+                    "kind": "quark-mcp",
+                    "path": quark_mcp,
+                    "mirror_paths": [os.path.join(home, ".quark-agent", "mcp.json")],
+                },
+                "instructions": {"kind": "none", "note": "经 MCP initialize instructions 下发"},
+            },
+        ],
+    }
+
+
+def load_config():
+    if os.path.exists(CFG_PATH):
+        with open(CFG_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    cfg = default_config()
+    save_config(cfg)
+    return cfg
+
+
+def save_config(cfg):
+    _atomic_write(CFG_PATH, json.dumps(cfg, ensure_ascii=False, indent=2))
+
+
+def _backup(path):
+    if not os.path.exists(path):
+        return None
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    dst = os.path.join(BACKUP_DIR, f"{os.path.basename(path)}.bak-{ts}")
+    i = 1
+    while os.path.exists(dst):
+        dst = os.path.join(BACKUP_DIR, f"{os.path.basename(path)}.bak-{ts}-{i}")
+        i += 1
+    shutil.copy2(path, dst)
+    return dst
+
+
+def _atomic_write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp-memhub"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _read_json(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_json(path, data):
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _mcp_entry(agent, cfg):
+    aid = agent["id"]
+    kind = agent["mcp"]["kind"]
+    exe = cfg.get("mcp_exe") or ""
+    if kind == "quark-mcp":
+        # quark-agent reads {"mcpServers": {name: {"command","args","env"}}} from mcp.json
+        if exe and os.path.exists(exe):
+            return {"command": exe, "args": [], "env": {"MEMORY_HUB_AGENT": aid}}
+        return {"command": cfg["python"], "args": [cfg["mcp_script"]],
+                "env": {"MEMORY_HUB_AGENT": aid}}
+    if exe and os.path.exists(exe):
+        if kind == "opencode":
+            return {"type": "local", "command": [exe],
+                    "environment": {"MEMORY_HUB_AGENT": aid}, "enabled": True}
+        return {"type": "stdio", "command": exe, "args": [], "env": {"MEMORY_HUB_AGENT": aid}}
+    py, script = cfg["python"], cfg["mcp_script"]
+    if kind == "opencode":
+        return {"type": "local", "command": [py, script],
+                "environment": {"MEMORY_HUB_AGENT": aid}, "enabled": True}
+    return {"type": "stdio", "command": py, "args": [script], "env": {"MEMORY_HUB_AGENT": aid}}
+
+
+def _mcp_paths(agent):
+    """Primary plus mirror config files maintained for one agent."""
+    return [agent["mcp"]["path"]] + list((agent["mcp"].get("mirror_paths") or []))
+
+
+def _mcp_container(data, kind):
+    return data.setdefault("mcp", {}) if kind == "opencode" else data.setdefault("mcpServers", {})
+
+
+def _upsert_block(text):
+    """Replace the managed block if present, else append it."""
+    if BEGIN in text and END in text:
+        head = text[:text.index(BEGIN)]
+        tail = text[text.index(END) + len(END):]
+        return (head + BLOCK + tail).strip() + "\n"
+    text = text.rstrip()
+    sep = "\n\n" if text else ""
+    return text + sep + BLOCK + "\n"
+
+
+def _has_block(text):
+    return BEGIN in text and END in text
+
+
+def _block_digest(text):
+    return BLOCK in text
+
+
+def _is_detected(agent):
+    return os.path.exists(agent["detect"])
+
+
+def status_agent(agent, cfg):
+    st = {"id": agent["id"], "name": agent["name"], "enabled": bool(agent.get("enabled", True)),
+          "detected": _is_detected(agent), "mcp": False, "instructions": False,
+          "legacy": False, "note": ""}
+    if not st["detected"]:
+        st["note"] = "未检测到"
+        return st
+    # MCP
+    try:
+        entry = _mcp_entry(agent, cfg)
+        paths = _mcp_paths(agent)
+        st["mcp"] = False
+        for mp in paths:
+            if not os.path.exists(mp):
+                continue
+            data = _read_json(mp)
+            box = (data.get("mcp") if agent["mcp"]["kind"] == "opencode" else data.get("mcpServers")) or {}
+            if box.get(SERVER_NAME) == entry:
+                st["mcp"] = True
+    except Exception as e:
+        st["note"] = f"读配置失败: {e}"
+    # instructions
+    ins = agent.get("instructions") or {"kind": "none"}
+    kind = ins.get("kind")
+    try:
+        if kind == "markdown-block":
+            p = ins["path"]
+            text = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+            st["instructions"] = _block_digest(text)
+            for name in ins.get("legacy_instructions", []):
+                if name in text:
+                    st["legacy"] = True
+            # legacy standalone rule file referenced from opencode.json instructions
+            rules = (os.path.join(os.path.dirname(agent["mcp"]["path"]), n) for n in ins.get("legacy_instructions", []))
+            if any(os.path.exists(r) for r in rules):
+                st["legacy"] = True
+        elif kind == "customPrompt":
+            cp = (_read_json(ins["path"]).get("personalization") or {}).get("customPrompt", "") or ""
+            st["instructions"] = _block_digest(cp)
+            if any(m in cp for m in ins.get("legacy", [])):
+                st["legacy"] = True
+        else:
+            st["instructions"] = True
+            st["note"] = ins.get("note", "")
+    except Exception as e:
+        st["note"] = f"读指令失败: {e}"
+    return st
+
+
+def status_all():
+    cfg = load_config()
+    out = [status_agent(a, cfg) for a in cfg.get("agents", [])]
+    return {"agents": out}
+
+
+def sync_agent(agent, cfg):
+    res = {"id": agent["id"], "name": agent["name"], "detected": _is_detected(agent),
+           "actions": [], "errors": [], "ok": True}
+    if not agent.get("enabled", True):
+        res["actions"].append("skipped: disabled")
+        return res
+    if not res["detected"]:
+        res["actions"].append("skipped: 未检测到")
+        return res
+    mp = agent["mcp"]["path"]
+    # 1) MCP entry (primary + mirrors)
+    entry = _mcp_entry(agent, cfg)
+    for mcp_path in _mcp_paths(agent):
+        try:
+            if mcp_path != mp and not os.path.exists(os.path.dirname(mcp_path)):
+                os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
+            data = _read_json(mcp_path)
+            box = _mcp_container(data, agent["mcp"]["kind"])
+            if box.get(SERVER_NAME) == entry:
+                res["actions"].append("mcp: 已最新")
+            else:
+                existed = SERVER_NAME in box
+                _backup(mcp_path)
+                box[SERVER_NAME] = entry
+                _write_json(mcp_path, data)
+                res["actions"].append("mcp: " + ("已更新" if existed else "已写入"))
+        except Exception as e:
+            res["ok"] = False
+            res["errors"].append(f"mcp({os.path.basename(mcp_path)}): {e}")
+    # 2) instructions
+    ins = agent.get("instructions") or {"kind": "none"}
+    kind = ins.get("kind")
+    try:
+        if kind == "markdown-block":
+            p = ins["path"]
+            old = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+            new = _upsert_block(old)
+            if new == old:
+                res["actions"].append("指令块: 已最新")
+            else:
+                _backup(p)
+                _atomic_write(p, new)
+                res["actions"].append("指令块: " + ("已更新" if _has_block(old) else "已注入"))
+            # drop legacy standalone rule files + their references
+            for name in ins.get("legacy_instructions", []):
+                rules_path = os.path.join(os.path.dirname(p), name)
+                if os.path.exists(rules_path):
+                    os.makedirs(BACKUP_DIR, exist_ok=True)
+                    shutil.move(rules_path, os.path.join(BACKUP_DIR, f"{name}.removed-{time.strftime('%Y%m%d-%H%M%S')}"))
+                    res["actions"].append(f"旧规则文件: 已移走 {name}")
+                if os.path.exists(mp):
+                    data = _read_json(mp)
+                    lst = data.get("instructions") or []
+                    kept = [x for x in lst if os.path.basename(str(x).replace("\\", "/")) != name]
+                    if len(kept) != len(lst):
+                        _backup(mp)
+                        data["instructions"] = kept
+                        _write_json(mp, data)
+                        res["actions"].append(f"opencode instructions: 已移除 {name}")
+        elif kind == "customPrompt":
+            p = ins["path"]
+            data = _read_json(p)
+            pers = data.setdefault("personalization", {})
+            cur = pers.get("customPrompt", "") or ""
+            new = cur
+            for marker in ins.get("legacy", []):
+                idx = new.find(marker)
+                if idx >= 0:
+                    new = new[:idx].rstrip() + "\n"
+            new = _upsert_block(new)
+            if new == cur:
+                res["actions"].append("指令块: 已最新")
+            else:
+                _backup(p)
+                pers["customPrompt"] = new
+                _write_json(p, data)
+                res["actions"].append("指令块: " + ("已更新" if _has_block(cur) else "已注入"))
+        else:
+            res["actions"].append("指令: 由 MCP initialize 下发")
+    except Exception as e:
+        res["ok"] = False
+        res["errors"].append(f"instructions: {e}")
+    return res
+
+
+def sync_all(agent_id=None):
+    cfg = load_config()
+    out = []
+    for a in cfg.get("agents", []):
+        if agent_id and a["id"] != agent_id:
+            continue
+        out.append(sync_agent(a, cfg))
+    return {"ok": all(r["ok"] for r in out), "results": out}
+
+
+def remove_agent(agent, cfg):
+    res = {"id": agent["id"], "name": agent["name"], "actions": [], "errors": [], "ok": True}
+    if not _is_detected(agent):
+        res["actions"].append("skipped: 未检测到")
+        return res
+    try:
+        for mcp_path in _mcp_paths(agent):
+            if os.path.exists(mcp_path):
+                data = _read_json(mcp_path)
+                box = (data.get("mcp") if agent["mcp"]["kind"] == "opencode" else data.get("mcpServers")) or {}
+                if SERVER_NAME in box:
+                    _backup(mcp_path)
+                    box.pop(SERVER_NAME)
+                    _write_json(mcp_path, data)
+                    res["actions"].append("mcp: 已移除")
+    except Exception as e:
+        res["ok"] = False
+        res["errors"].append(f"mcp: {e}")
+    ins = agent.get("instructions") or {"kind": "none"}
+    kind = ins.get("kind")
+    try:
+        if kind == "markdown-block":
+            p = ins["path"]
+            if os.path.exists(p):
+                text = open(p, encoding="utf-8").read()
+                if BEGIN in text and END in text:
+                    head = text[:text.index(BEGIN)].rstrip()
+                    tail = text[text.index(END) + len(END):].strip()
+                    _backup(p)
+                    _atomic_write(p, (head + ("\n\n" + tail if tail else "")).strip() + "\n")
+                    res["actions"].append("指令块: 已移除")
+        elif kind == "customPrompt":
+            p = ins["path"]
+            data = _read_json(p)
+            pers = data.get("personalization") or {}
+            cur = pers.get("customPrompt", "") or ""
+            if BEGIN in cur and END in cur:
+                _backup(p)
+                head = cur[:cur.index(BEGIN)].rstrip()
+                tail = cur[cur.index(END) + len(END):].strip()
+                pers["customPrompt"] = (head + ("\n\n" + tail if tail else "")).strip() + ("\n" if (head or tail) else "")
+                _write_json(p, data)
+                res["actions"].append("指令块: 已移除")
+    except Exception as e:
+        res["ok"] = False
+        res["errors"].append(f"instructions: {e}")
+    return res
+
+
+def remove_all(agent_id=None):
+    cfg = load_config()
+    out = []
+    for a in cfg.get("agents", []):
+        if agent_id and a["id"] != agent_id:
+            continue
+        out.append(remove_agent(a, cfg))
+    return {"ok": all(r["ok"] for r in out), "results": out}
+
+
+def _print_status(st):
+    yn = lambda b: "✓" if b else "✗"  # noqa: E731
+    for a in st["agents"]:
+        flag = "" if a["enabled"] else " (停用)"
+        print(f"- {a['name']} [{a['id']}]{flag}: 检测 {yn(a['detected'])} | MCP {yn(a['mcp'])} | "
+              f"指令 {yn(a['instructions'])}" + (f" | 旧内容待接管" if a["legacy"] else "") +
+              (f" | {a['note']}" if a["note"] else ""))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="memory-hub agent onboarding")
+    ap.add_argument("cmd", choices=["status", "sync", "remove"])
+    ap.add_argument("--agent", default=None)
+    args = ap.parse_args()
+    if args.cmd == "status":
+        _print_status(status_all())
+        return
+    if args.cmd == "sync":
+        r = sync_all(args.agent)
+    else:
+        r = remove_all(args.agent)
+    for x in r["results"]:
+        print(f"- {x['name']} [{x['id']}]: " + "; ".join(x["actions"] + [f"ERROR {e}" for e in x["errors"]]))
+    raise SystemExit(0 if r["ok"] else 1)
+
+
+if __name__ == "__main__":
+    main()
