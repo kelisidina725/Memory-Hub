@@ -1,6 +1,6 @@
 # memory-hub
 
-跨 Agent 的共享记忆与任务交接服务（Claude Desktop / OpenCode / WorkBuddy / 夸克 Agent 共用；豆包 Agent 仅会话监听）。
+跨 Agent 的共享记忆与任务交接服务（Claude Desktop / OpenCode / WorkBuddy / 夸克 Agent / DeepSeek Harness 共用；豆包 Agent 仅会话监听）。
 
 ## 组成
 
@@ -10,14 +10,14 @@
 | `kernel.py` | 常驻内核：127.0.0.1:47811 HTTP API + 面板；token 在 `config.json` |
 | `mcp_stdio.py` | MCP stdio 薄壳（7 个工具），内核未运行时自动拉起 |
 | `panel.html` | 本地面板（整合记录 / 读取记录 / 交接卡 / Agent 接入）；记忆库支持多选删除，交接卡支持多选标记完成，会话按 Agent → 文件夹层级（无文件夹归入「默认」）展示并支持多选真实删除 |
-| `agents.py` | Agent 接入托管：检测四端（WorkBuddy / OpenCode / Claude Desktop / 夸克 Agent）、写入 MCP 条目与带标记的指令块、可移除还原；首次运行自动生成 `agents.json`（本机路径，不入库） |
+| `agents.py` | Agent 接入托管：检测五端（WorkBuddy / OpenCode / Claude Desktop / 夸克 Agent / DeepSeek Harness）、写入 MCP 条目与带标记的指令块、可移除还原；首次运行自动生成 `agents.json`（本机路径，不入库） |
 | `import_magpie.py` | 导入 magpie 文件记忆库的 125 条 active 记忆 |
 | `ai_tidy.py` / `ai_merge_topics.py` | 语义主题归组与主题合并（模型由 `llm.py` 解析，可手动或定时触发） |
 | `llm.py` | 模型目录：从 magpie 导入供应商与可用模型到 `providers.json` 快照，另支持面板手动添加自定义供应商（`custom_providers.json`，含协议/Base URL/Key/模型，可向上游 `/models` 拉取模型）；magpie 供应商经 magpie 本地网关 `/v1/chat/completions` 调用（网关不可用时对带 `chat` 地址的供应商回退直连），自定义供应商直连自身端点（`chat` 或 `anthropic`）；空=自动（deepseek 下第一个模型，其次首个可用供应商） |
 | `watcher.py` | 五端来源会话监听：WorkBuddy（`~/.workbuddy/projects/**/*.jsonl`）、OpenCode（`~/.local/share/opencode/opencode.db` 只读）、Claude 本地会话（`~/.claude/projects/**/*.jsonl`）、夸克 Agent（`~/AppData/Local/Quark/User Data/quark-agent/*/projects/*/sessions/*/thread-events.jsonl`）、豆包 Agent（`~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl`）；全部只读扫描、默认不自动导出，中断/疑似中断会话在面板手动导出交接卡（返回导出文件路径），另支持历史会话导出、生成接续包、AI 完善 |
 | `app.py` | 统一入口：默认=原生窗口+托盘；`--tray` 静默默认；`--kernel` 内核；`--mcp` MCP 薄壳；`--job <script>` 跑整理脚本 |
 | `memory-hub.exe` | GUI exe（窗口/托盘，单文件约 21MB；由 `build_exe.py` 构建，二进制不入库） |
-| `memory-hub-mcp.exe` | 控制台 exe（MCP stdio，约 10MB；四端 MCP 配置都指向它，二进制不入库） |
+| `memory-hub-mcp.exe` | 控制台 exe（MCP stdio，约 10MB；五端 MCP 配置都指向它，二进制不入库） |
 | `paths.py` / `autostart.py` | 路径兼容（源码 / frozen）；开机自启开关（HKCU Run，可随时关） |
 | `version.py` | 版本号单一来源（`/api/status`、MCP `serverInfo`、更新比较共用） |
 | `updater.py` | 应用内更新：检测 GitHub Releases（API 限流时回退 Atom feed）、镜像优先后台下载 + SHA-256 校验、生成 PowerShell 替换脚本（等进程退出 → 换两个 exe → 删下载包与旧 exe 备份 → 重启）、启动清理与待安装包恢复 |
@@ -35,12 +35,13 @@
 
 ## 接入位置
 
-四端统一由 `agents.py` 写入（见下节「Agent 接入托管」），配置在 `agents.json`（每端的路径、启用开关、指令注入方式）：
+五端统一由 `agents.py` 写入（见下节「Agent 接入托管」），配置在 `agents.json`（每端的路径、启用开关、指令注入方式）：
 
 - WorkBuddy：MCP 写在 `~\.workbuddy\mcp.json`；指令以托管块写在 `app-config.json` 的 `personalization.customPrompt`
 - OpenCode：MCP 写在 `~\.config\opencode\opencode.json`；指令以托管块追加在 `~\.config\opencode\AGENTS.md`
 - Claude Desktop：MCP 写在 `~\AppData\Roaming\Claude\claude_desktop_config.json`；指令无文件入口，经 MCP initialize 的 `instructions` 下发
 - 夸克 Agent：MCP 写在 `~\AppData\Local\Quark\User Data\quark-agent\<account>\mcp.json` 与镜像 `~\.quark-agent\mcp.json`（`{"mcpServers":{"memory-hub":{"command":"...","args":[],"env":{"MEMORY_HUB_AGENT":"quark"}}}}`）；指令经 MCP initialize 的 `instructions` 下发，重启夸克后生效
+- DeepSeek Harness（dsh）：MCP 以 `- insert:`（`id: mcp-memory-hub`，`@deepseek-ai/dsh-mcp-client`，`serverName: memory-hub`，`transport: stdio`）写在 `$DSH_HOME/profiles/desktop/cordis.patch.yml` 与镜像 `$DSH_HOME/profiles/web/cordis.patch.yml`（默认 `~\.dsh\profiles\...`），env 含 `MEMORY_HUB_AGENT=dsh`；指令经 MCP initialize 下发，重启 dsh 后生效
 
 另外 `~\.workbuddy\skills\memory-hub\SKILL.md` 仍保留（WorkBuddy 关键词触发用，不属于托管块）。
 
@@ -48,16 +49,17 @@
 
 ```bash
 cd <项目目录>
-python agents.py status        # 四端检测 / MCP / 指令块状态（只读）
+python agents.py status        # 五端检测 / MCP / 指令块状态（只读）
 python agents.py sync          # 写入或更新（幂等，写前自动备份到 backups\）
 python agents.py sync --agent workbuddy
 python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 ```
 
 - 托管标记：`<!-- memory-hub:begin · 由 memory-hub 托管，sync 会覆盖 -->` … `<!-- memory-hub:end -->`；只替换自己那段，其它内容（含 magpie 的托管块）不动
-- `agents.json`：每端的 `detect` / `mcp`（`mcpServers`、`opencode` 或 `quark-mcp` 三种写法，`mirror_paths` 可同步多个配置文件）/ `instructions`（`markdown-block`、`customPrompt`、`none`）/ `enabled`；身份 `MEMORY_HUB_AGENT` 自动写入每端 MCP 条目的 env
+- `agents.json`：每端的 `detect` / `mcp`（`mcpServers`、`opencode`、`quark-mcp` 或 `dsh-patch` 四种写法，`mirror_paths` 可同步多个配置文件）/ `instructions`（`markdown-block`、`customPrompt`、`none`）/ `enabled`；身份 `MEMORY_HUB_AGENT` 自动写入每端 MCP 条目的 env
+- 路径覆盖（多机 / 非标准安装）：`agents.json` 中的路径字段支持 `~`、`$VAR` / `${VAR}`、`%VAR%` 模板，读取时展开；默认路径可用环境变量覆盖：`WORKBUDDY_HOME`、`OPENCODE_CONFIG_DIR` / `OPENCODE_CONFIG`、`CLAUDE_DESKTOP_CONFIG`、`QUARK_AGENT_HOME`、`DSH_HOME`、`XDG_CONFIG_HOME`、`APPDATA`、`LOCALAPPDATA`、`MAGPIE_HOME`；会话监听另支持 `WORKBUDDY_PROJECTS_DIR`、`OPENCODE_DB`、`CLAUDE_PROJECTS_DIR`、`DOUBAO_SESSIONS_DIR`。`python` 默认取当前解释器，可在 `agents.json` 中覆盖
 - `mcp_stdio.py`：未设 `MEMORY_HUB_AGENT` 时用 MCP initialize 的 `clientInfo.name` 兜底作 Agent 身份（小写、空格转连字符）
-- 面板：「Agent 接入」区一键「同步四端」与状态表；接口 `GET /api/panel/agents_config`、`POST /api/panel/agents_sync`（`{"action":"sync"|"remove","agent":"可选"}`）
+- 面板：「Agent 接入」区一键「同步五端」与状态表；接口 `GET /api/panel/agents_config`、`POST /api/panel/agents_sync`（`{"action":"sync"|"remove","agent":"可选"}`）
 - 改完配置需重启对应客户端才生效
 
 ## 日常使用

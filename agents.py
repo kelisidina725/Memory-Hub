@@ -19,6 +19,7 @@ import time
 BASE = os.path.dirname(os.path.abspath(__file__))
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, BASE)
+import paths  # noqa: E402
 from paths import BASE as _DATA_BASE  # noqa: E402
 
 BASE = _DATA_BASE
@@ -43,11 +44,17 @@ BLOCK = (
 
 def default_config():
     home = os.path.expanduser("~")
-    py = os.path.join(home, r".workbuddy\binaries\python\versions\3.13.12\python.exe")
-    if not os.path.exists(py):
-        import sys
-        py = sys.executable
-    quark_root = os.path.join(home, "AppData", "Local", "Quark", "User Data", "quark-agent")
+    appdata = paths.env_path("APPDATA", default=os.path.join(home, "AppData", "Roaming"))
+    localappdata = paths.env_path("LOCALAPPDATA", default=os.path.join(home, "AppData", "Local"))
+    wb_root = paths.env_path("WORKBUDDY_HOME", default=os.path.join(home, ".workbuddy"))
+    oc_root = paths.env_path("OPENCODE_CONFIG_DIR",
+                             default=os.path.join(paths.config_home(), "opencode"))
+    oc_cfg = paths.env_path("OPENCODE_CONFIG", default=os.path.join(oc_root, "opencode.json"))
+    claude_cfg = paths.env_path("CLAUDE_DESKTOP_CONFIG",
+                                default=os.path.join(appdata, "Claude", "claude_desktop_config.json"))
+    quark_root = paths.env_path("QUARK_AGENT_HOME",
+                                default=os.path.join(localappdata, "Quark", "User Data", "quark-agent"))
+    dsh_home = paths.env_path("DSH_HOME", default=os.path.join(home, ".dsh"))
     quark_mcp = ""
     if os.path.isdir(quark_root):
         for name in sorted(os.listdir(quark_root)):
@@ -58,39 +65,38 @@ def default_config():
     if not quark_mcp:
         quark_mcp = os.path.join(quark_root, "<account>", "mcp.json")
     return {
-        "python": py,
+        "python": sys.executable,
         "mcp_script": os.path.join(BASE, "mcp_stdio.py"),
         "agents": [
             {
                 "id": "workbuddy", "name": "WorkBuddy", "enabled": True,
-                "detect": os.path.join(home, ".workbuddy"),
-                "mcp": {"kind": "mcpServers", "path": os.path.join(home, ".workbuddy", "mcp.json")},
+                "detect": wb_root,
+                "mcp": {"kind": "mcpServers", "path": os.path.join(wb_root, "mcp.json")},
                 "instructions": {
                     "kind": "customPrompt",
-                    "path": os.path.join(home, ".workbuddy", "app", "app-config.json"),
+                    "path": os.path.join(wb_root, "app", "app-config.json"),
                     "legacy": ["# memory-hub 记忆与交接（WorkBuddy）"],
                 },
             },
             {
                 "id": "opencode", "name": "OpenCode", "enabled": True,
-                "detect": os.path.join(home, ".config", "opencode"),
-                "mcp": {"kind": "opencode", "path": os.path.join(home, ".config", "opencode", "opencode.json")},
+                "detect": os.path.dirname(oc_cfg),
+                "mcp": {"kind": "opencode", "path": oc_cfg},
                 "instructions": {
                     "kind": "markdown-block",
-                    "path": os.path.join(home, ".config", "opencode", "AGENTS.md"),
+                    "path": os.path.join(os.path.dirname(oc_cfg), "AGENTS.md"),
                     "legacy_instructions": ["memory-hub-rules.md"],
                 },
             },
             {
                 "id": "claude-desktop", "name": "Claude Desktop", "enabled": True,
-                "detect": os.path.join(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json"),
-                "mcp": {"kind": "mcpServers",
-                        "path": os.path.join(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json")},
+                "detect": claude_cfg,
+                "mcp": {"kind": "mcpServers", "path": claude_cfg},
                 "instructions": {"kind": "none", "note": "经 MCP initialize instructions 下发"},
             },
             {
                 "id": "quark", "name": "夸克 Agent", "enabled": True,
-                "detect": os.path.join(home, "AppData", "Local", "Quark", "User Data", "quark-agent"),
+                "detect": quark_root,
                 "mcp": {
                     "kind": "quark-mcp",
                     "path": quark_mcp,
@@ -98,14 +104,42 @@ def default_config():
                 },
                 "instructions": {"kind": "none", "note": "经 MCP initialize instructions 下发"},
             },
+            {
+                "id": "dsh", "name": "DeepSeek Harness", "enabled": True,
+                "detect": dsh_home,
+                "mcp": {
+                    "kind": "dsh-patch",
+                    "path": os.path.join(dsh_home, "profiles", "desktop", "cordis.patch.yml"),
+                    "mirror_paths": [os.path.join(dsh_home, "profiles", "web", "cordis.patch.yml")],
+                },
+                "instructions": {"kind": "none", "note": "经 MCP initialize instructions 下发"},
+            },
         ],
     }
+
+
+_PATH_KEYS = {"python", "mcp_script", "mcp_exe", "detect", "path", "mirror_paths"}
+
+
+def _expand_paths(obj, key=None):
+    if isinstance(obj, dict):
+        return {k: _expand_paths(v, k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_expand_paths(v, key) for v in obj]
+    if isinstance(obj, str) and key in _PATH_KEYS:
+        return paths.resolve_path(obj)
+    return obj
 
 
 def load_config():
     if os.path.exists(CFG_PATH):
         with open(CFG_PATH, encoding="utf-8") as f:
-            return json.load(f)
+            cfg = _expand_paths(json.load(f))
+        known = {a.get("id") for a in cfg.get("agents", [])}
+        for a in default_config()["agents"]:
+            if a["id"] not in known:
+                cfg.setdefault("agents", []).append(a)
+        return cfg
     cfg = default_config()
     save_config(cfg)
     return cfg
@@ -152,8 +186,9 @@ def _mcp_entry(agent, cfg):
     aid = agent["id"]
     kind = agent["mcp"]["kind"]
     exe = cfg.get("mcp_exe") or ""
-    if kind == "quark-mcp":
-        # quark-agent reads {"mcpServers": {name: {"command","args","env"}}} from mcp.json
+    if kind in ("quark-mcp", "dsh-patch"):
+        # quark-agent reads {"mcpServers": {name: {"command","args","env"}}} from mcp.json;
+        # dsh-mcp-client reads the same stdio fields from a cordis.patch.yml insert entry
         if exe and os.path.exists(exe):
             return {"command": exe, "args": [], "env": {"MEMORY_HUB_AGENT": aid}}
         return {"command": cfg["python"], "args": [cfg["mcp_script"]],
@@ -177,6 +212,56 @@ def _mcp_paths(agent):
 
 def _mcp_container(data, kind):
     return data.setdefault("mcp", {}) if kind == "opencode" else data.setdefault("mcpServers", {})
+
+
+DSH_PATCH_ID = "mcp-memory-hub"
+
+
+def _dsh_patch_block(text, patch_id=DSH_PATCH_ID):
+    """Return (start, end) of the top-level YAML array item containing `- id: <patch_id>`."""
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, l in enumerate(lines) if re.match(r"^-\s", l)]
+    for idx, i in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(lines)
+        chunk = "".join(lines[i:end])
+        if re.search(r"^\s+-\s+id:\s*" + re.escape(patch_id) + r"\s*(?:#.*)?$", chunk, re.M):
+            return sum(len(l) for l in lines[:i]), sum(len(l) for l in lines[:end])
+    return None
+
+
+def _dsh_patch_render(entry, patch_id=DSH_PATCH_ID):
+    lines = ["- insert:", f"  - id: {patch_id}",
+             "    name: '@deepseek-ai/dsh-mcp-client'",
+             "    config:", f"      serverName: {SERVER_NAME}",
+             "      transport: stdio", f"      command: {json.dumps(entry['command'])}",
+             f"      args: {json.dumps(entry.get('args') or [])}"]
+    env = entry.get("env") or {}
+    if env:
+        lines.append("      env:")
+        for k, v in env.items():
+            lines.append(f"        {k}: {json.dumps(str(v))}")
+    return "\n".join(lines)
+
+
+def _dsh_patch_get(text, patch_id=DSH_PATCH_ID):
+    span = _dsh_patch_block(text, patch_id)
+    return text[span[0]:span[1]].rstrip() if span else ""
+
+
+def _dsh_patch_set(text, entry, patch_id=DSH_PATCH_ID):
+    block = _dsh_patch_render(entry, patch_id)
+    if _dsh_patch_get(text, patch_id) == block:
+        return text
+    span = _dsh_patch_block(text, patch_id)
+    if span:
+        return text[:span[0]] + block + "\n" + text[span[1]:]
+    sep = "\n" if text and not text.endswith("\n") else ""
+    return text + sep + block + "\n"
+
+
+def _dsh_patch_remove(text, patch_id=DSH_PATCH_ID):
+    span = _dsh_patch_block(text, patch_id)
+    return text[:span[0]] + text[span[1]:] if span else text
 
 
 def _upsert_block(text):
@@ -212,10 +297,15 @@ def status_agent(agent, cfg):
     # MCP
     try:
         entry = _mcp_entry(agent, cfg)
+        expected = _dsh_patch_render(entry) if agent["mcp"]["kind"] == "dsh-patch" else None
         paths = _mcp_paths(agent)
         st["mcp"] = False
         for mp in paths:
             if not os.path.exists(mp):
+                continue
+            if expected is not None:
+                if _dsh_patch_get(open(mp, encoding="utf-8").read()) == expected:
+                    st["mcp"] = True
                 continue
             data = _read_json(mp)
             box = (data.get("mcp") if agent["mcp"]["kind"] == "opencode" else data.get("mcpServers")) or {}
@@ -269,23 +359,40 @@ def sync_agent(agent, cfg):
     mp = agent["mcp"]["path"]
     # 1) MCP entry (primary + mirrors)
     entry = _mcp_entry(agent, cfg)
-    for mcp_path in _mcp_paths(agent):
-        try:
-            if mcp_path != mp and not os.path.exists(os.path.dirname(mcp_path)):
-                os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
-            data = _read_json(mcp_path)
-            box = _mcp_container(data, agent["mcp"]["kind"])
-            if box.get(SERVER_NAME) == entry:
-                res["actions"].append("mcp: 已最新")
-            else:
-                existed = SERVER_NAME in box
-                _backup(mcp_path)
-                box[SERVER_NAME] = entry
-                _write_json(mcp_path, data)
-                res["actions"].append("mcp: " + ("已更新" if existed else "已写入"))
-        except Exception as e:
-            res["ok"] = False
-            res["errors"].append(f"mcp({os.path.basename(mcp_path)}): {e}")
+    if agent["mcp"]["kind"] == "dsh-patch":
+        for mcp_path in _mcp_paths(agent):
+            try:
+                if not os.path.exists(os.path.dirname(mcp_path)):
+                    os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
+                old = open(mcp_path, encoding="utf-8").read() if os.path.exists(mcp_path) else ""
+                new = _dsh_patch_set(old, entry)
+                if new == old:
+                    res["actions"].append("mcp: 已最新")
+                else:
+                    _backup(mcp_path)
+                    _atomic_write(mcp_path, new)
+                    res["actions"].append("mcp: " + ("已更新" if _dsh_patch_get(old) else "已写入"))
+            except Exception as e:
+                res["ok"] = False
+                res["errors"].append(f"mcp({os.path.basename(mcp_path)}): {e}")
+    else:
+        for mcp_path in _mcp_paths(agent):
+            try:
+                if mcp_path != mp and not os.path.exists(os.path.dirname(mcp_path)):
+                    os.makedirs(os.path.dirname(mcp_path), exist_ok=True)
+                data = _read_json(mcp_path)
+                box = _mcp_container(data, agent["mcp"]["kind"])
+                if box.get(SERVER_NAME) == entry:
+                    res["actions"].append("mcp: 已最新")
+                else:
+                    existed = SERVER_NAME in box
+                    _backup(mcp_path)
+                    box[SERVER_NAME] = entry
+                    _write_json(mcp_path, data)
+                    res["actions"].append("mcp: " + ("已更新" if existed else "已写入"))
+            except Exception as e:
+                res["ok"] = False
+                res["errors"].append(f"mcp({os.path.basename(mcp_path)}): {e}")
     # 2) instructions
     ins = agent.get("instructions") or {"kind": "none"}
     kind = ins.get("kind")
@@ -354,19 +461,30 @@ def sync_all(agent_id=None):
 
 def remove_agent(agent, cfg):
     res = {"id": agent["id"], "name": agent["name"], "actions": [], "errors": [], "ok": True}
+    mp = agent["mcp"]["path"]
     if not _is_detected(agent):
         res["actions"].append("skipped: 未检测到")
         return res
     try:
-        for mcp_path in _mcp_paths(agent):
-            if os.path.exists(mcp_path):
-                data = _read_json(mcp_path)
-                box = (data.get("mcp") if agent["mcp"]["kind"] == "opencode" else data.get("mcpServers")) or {}
-                if SERVER_NAME in box:
-                    _backup(mcp_path)
-                    box.pop(SERVER_NAME)
-                    _write_json(mcp_path, data)
-                    res["actions"].append("mcp: 已移除")
+        if agent["mcp"]["kind"] == "dsh-patch":
+            for mcp_path in _mcp_paths(agent):
+                if os.path.exists(mcp_path):
+                    old = open(mcp_path, encoding="utf-8").read()
+                    new = _dsh_patch_remove(old)
+                    if new != old:
+                        _backup(mcp_path)
+                        _atomic_write(mcp_path, new)
+                        res["actions"].append("mcp: 已移除")
+        else:
+            for mcp_path in _mcp_paths(agent):
+                if os.path.exists(mcp_path):
+                    data = _read_json(mcp_path)
+                    box = (data.get("mcp") if agent["mcp"]["kind"] == "opencode" else data.get("mcpServers")) or {}
+                    if SERVER_NAME in box:
+                        _backup(mcp_path)
+                        box.pop(SERVER_NAME)
+                        _write_json(mcp_path, data)
+                        res["actions"].append("mcp: 已移除")
     except Exception as e:
         res["ok"] = False
         res["errors"].append(f"mcp: {e}")
@@ -434,6 +552,7 @@ _ICON_KEYS = {
     "claude-desktop": ("claude",),
     "quark": ("夸克", "quark"),
     "doubao": ("豆包", "doubao"),
+    "dsh": ("deepseek harness", "dsh"),
 }
 _ICON_PATH_RE = re.compile(r"(?:[A-Za-z]:|%USERPROFILE%)[\\/][^\"<>\r\n\x00]{1,220}?\.(?:exe|ico)", re.I)
 _PS_ICON_SCRIPT = r"""
@@ -542,6 +661,8 @@ def _registry_icon_sources():
                 aid = "quark"
             elif dn == "豆包" or (low == "doubao"):
                 aid = "doubao"
+            elif "deepseek harness" in low or low == "dsh":
+                aid = "dsh"
             if not aid or aid in out:
                 continue
             src = di.split(",")[0].strip().strip('"')

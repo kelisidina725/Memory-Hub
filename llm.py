@@ -26,7 +26,7 @@ from urllib.request import Request, urlopen
 
 import paths
 
-MAGPIE_DIR = os.path.expanduser(r"~\.config\magpie")
+MAGPIE_DIR = paths.env_path("MAGPIE_HOME", default=os.path.join(paths.config_home(), "magpie"))
 PROVIDERS = os.path.join(MAGPIE_DIR, "providers.json")
 GATEWAY_INFO = os.path.join(MAGPIE_DIR, "gateway.json")
 DEFAULT_GATEWAY = "127.0.0.1:3425"

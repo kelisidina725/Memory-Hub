@@ -24,11 +24,16 @@ import hub  # noqa: E402
 import llm  # noqa: E402
 
 BASE = paths.BASE
-WB_ROOT = os.path.expanduser(r"~\.workbuddy\projects")
-OC_DB = os.path.expanduser(r"~\.local\share\opencode\opencode.db")
-CL_ROOT = os.path.expanduser(r"~\.claude\projects")
-QUARK_ROOT = os.path.expanduser(r"~\AppData\Local\Quark\User Data\quark-agent")
-DOUBAO_ROOT = os.path.expanduser(r"~\AppData\Local\Doubao\User Data\Default\.doubao\agent_mode\workspace\.sessions")
+_localappdata = paths.env_path("LOCALAPPDATA", default=r"~\AppData\Local")
+WB_ROOT = paths.env_path("WORKBUDDY_PROJECTS_DIR",
+                         default=os.path.join(paths.env_path("WORKBUDDY_HOME", default=r"~\.workbuddy"), "projects"))
+OC_DB = paths.env_path("OPENCODE_DB", default=r"~\.local\share\opencode\opencode.db")
+CL_ROOT = paths.env_path("CLAUDE_PROJECTS_DIR", default=r"~\.claude\projects")
+QUARK_ROOT = paths.env_path("QUARK_AGENT_HOME",
+                            default=os.path.join(_localappdata, "Quark", "User Data", "quark-agent"))
+DOUBAO_ROOT = paths.env_path("DOUBAO_SESSIONS_DIR",
+                             default=os.path.join(_localappdata, "Doubao", "User Data", "Default",
+                                                  ".doubao", "agent_mode", "workspace", ".sessions"))
 STATE_PATH = os.path.join(BASE, "watcher_state.json")
 AGENT = "workbuddy"
 
