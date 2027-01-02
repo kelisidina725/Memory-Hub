@@ -162,15 +162,23 @@ def _http_json(url, timeout=10):
         raise RuntimeError(f"HTTP {e.code}") from e
 
 
-def _fetch_bytes(url, mirrors, timeout=15):
+def _fetch_sums(url, mirrors):
+    """Fetch SHA256SUMS.txt, trying every source until one lists both exe checksums.
+
+    A mirror may answer with a stale/empty body, so a readable response alone is not enough.
+    """
     last = None
     for src in _sources(url, mirrors):
         try:
-            with urllib.request.urlopen(_req(src), timeout=timeout) as r:
-                return r.read(512 * 1024)
-        except Exception as e:  # noqa: BLE001 - try next mirror
+            with urllib.request.urlopen(_req(src), timeout=15) as r:
+                sums = _parse_checksums(r.read(512 * 1024))
+        except Exception as e:  # noqa: BLE001
             last = e
-    raise RuntimeError(str(last or "download failed"))
+            continue
+        if all(len(sums.get(n, "")) == 64 for n in EXES):
+            return sums
+        last = RuntimeError(f"{SUMS_NAME} 缺少所需校验值")
+    raise RuntimeError(str(last or f"{SUMS_NAME} 下载失败"))
 
 
 def _sha256_file(path):
@@ -286,38 +294,55 @@ def _check_job(auto_download):
 
 
 def _latest_from_atom():
-    """Release info without the GitHub API (avoids the 60/h unauthenticated rate limit)."""
+    """Release info without the GitHub API (avoids the 60/h unauthenticated rate limit).
+
+    Mirrors may serve a stale or empty cached feed, so every source is consulted and the
+    newest parseable entry wins; an empty feed only counts when no source has an entry.
+    """
     mirrors = update_config()["mirrors"]
-    raw = None
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    best = None  # (version tuple, info dict)
     last = None
+    empty = False
     for src in _sources(ATOM_URL, mirrors):
         try:
             with urllib.request.urlopen(_req(src), timeout=15) as r:
                 raw = r.read(2 * 1024 * 1024)
-            break
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 - try next mirror
             last = e
-    if raw is None:
+            continue
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError as e:
+            last = RuntimeError(f"发布信息格式异常（{e}）")
+            continue
+        entry = root.find("a:entry", ns)
+        if entry is None:
+            empty = True
+            continue
+        tag = (entry.findtext("a:title", default="", namespaces=ns) or "").strip().lstrip("vV")
+        parsed = version.parse(tag)
+        if not tag or parsed is None:
+            continue
+        if best is not None and parsed <= best[0]:
+            continue
+        content = entry.findtext("a:content", default="", namespaces=ns) or ""
+        best = (parsed, {
+            "tag": tag,
+            "notes": re.sub(r"<[^>]+>", "", html.unescape(content)).strip()[:4000],
+            "url": f"https://github.com/{REPO}/releases/tag/v{tag}",
+            "published_at": entry.findtext("a:updated", default="", namespaces=ns) or "",
+        })
+    if best is None:
+        if empty:
+            raise RuntimeError("仓库还没有发布任何版本")
         raise RuntimeError(f"无法访问发布信息（{last}）")
-    ns = {"a": "http://www.w3.org/2005/Atom"}
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError as e:
-        raise RuntimeError(f"发布信息格式异常（{e}）") from e
-    entry = root.find("a:entry", ns)
-    if entry is None:
-        raise RuntimeError("仓库还没有发布任何版本")
-    tag = (entry.findtext("a:title", default="", namespaces=ns) or "").strip().lstrip("vV")
-    if not tag:
-        raise RuntimeError("发布信息缺少版本号")
-    updated = entry.findtext("a:updated", default="", namespaces=ns) or ""
-    content = entry.findtext("a:content", default="", namespaces=ns) or ""
-    notes = re.sub(r"<[^>]+>", "", html.unescape(content)).strip()[:4000]
-    url = f"https://github.com/{REPO}/releases/tag/v{tag}"
+    info = best[1]
+    tag = info["tag"]
     if not version.is_newer(tag, version.VERSION):
-        return {"tag": tag, "notes": "", "url": url, "published_at": updated, "assets": []}
-    sums = _parse_checksums(_fetch_bytes(
-        f"https://github.com/{REPO}/releases/download/v{tag}/{SUMS_NAME}", mirrors))
+        info["assets"] = []
+        return info
+    sums = _fetch_sums(f"https://github.com/{REPO}/releases/download/v{tag}/{SUMS_NAME}", mirrors)
     assets = []
     for name in EXES:
         sha = sums.get(name, "")
@@ -325,7 +350,8 @@ def _latest_from_atom():
             raise RuntimeError(f"发布缺少 {name} 的 SHA-256 校验值（digest 或 {SUMS_NAME}）")
         assets.append({"name": name, "size": 0, "sha256": sha,
                        "url": f"https://github.com/{REPO}/releases/download/v{tag}/{name}"})
-    return {"tag": tag, "notes": notes, "url": url, "published_at": updated, "assets": assets}
+    info["assets"] = assets
+    return info
 
 
 def _parse_checksums(raw):
@@ -349,9 +375,8 @@ def _resolve_assets(rel):
     sums = {}
     if SUMS_NAME in by_name:
         try:
-            raw = _fetch_bytes(str(by_name[SUMS_NAME].get("browser_download_url") or ""),
+            sums = _fetch_sums(str(by_name[SUMS_NAME].get("browser_download_url") or ""),
                                update_config()["mirrors"])
-            sums = _parse_checksums(raw)
         except Exception as e:  # noqa: BLE001
             logger.info("fetching %s failed: %s", SUMS_NAME, e)
     out = []
