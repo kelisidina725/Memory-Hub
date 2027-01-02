@@ -22,6 +22,7 @@ agents.json
 providers.json
 custom_providers.json
 watcher_state.json
+updates/
 *.db
 *.db-*
 *.log

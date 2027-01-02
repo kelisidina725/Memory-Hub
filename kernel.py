@@ -19,6 +19,8 @@ import hub  # noqa: E402
 import agents  # noqa: E402
 import autostart  # noqa: E402
 import llm  # noqa: E402
+import updater  # noqa: E402
+import version  # noqa: E402
 import watcher  # noqa: E402
 
 BASE = paths.BASE
@@ -28,6 +30,7 @@ LOG_DIR = os.path.join(BASE, "logs")
 DEFAULT_PORT = 47811
 
 logger = logging.getLogger("memory-hub")
+os.makedirs(LOG_DIR, exist_ok=True)
 logging.basicConfig(
     filename=os.path.join(LOG_DIR, "kernel.log"),
     level=logging.INFO,
@@ -318,6 +321,11 @@ def start_ai_pipeline(model=None, trigger="panel-ai"):
     return {"started": True, "running": True, "model": model}
 
 
+def update_settings_public():
+    u = updater.update_config()
+    return {"auto": u["auto"], "last_check": u["last_check"], "mirrors": u["mirrors"]}
+
+
 def _scheduler_loop():
     """Tick once a minute; run the AI tidy when the daily due time has passed (magpie-style)."""
     time.sleep(60)
@@ -345,8 +353,20 @@ def _watch_loop():
         time.sleep(max(10, int(w.get("interval") or 30)))
 
 
+def _update_loop():
+    """Auto-check GitHub Releases after startup and then daily; downloads in the background."""
+    time.sleep(60)
+    while True:
+        try:
+            if updater.update_config().get("auto", True) and updater.check_due():
+                updater.start_check(auto_download=True)
+        except Exception:
+            logger.exception("update check tick failed")
+        time.sleep(900)
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "memory-hub/0.1"
+    server_version = f"memory-hub/{version.VERSION}"
 
     def log_message(self, fmt, *args):
         logger.info("%s %s", self.address_string(), fmt % args)
@@ -395,12 +415,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if path == "/api/status":
-                self._json(200, {"ok": True, "version": "0.1.0", "pid": os.getpid(),
+                self._json(200, {"ok": True, "version": version.VERSION, "pid": os.getpid(),
                                  "port": self.server.server_port,
                                  "started_at": int(STARTED_AT),
                                  "uptime_sec": int(time.time() - STARTED_AT),
                                  "ai_tidy": AI_STATE,
                                  "counts": hub.panel_summary()["counts"]})
+                return
+            if path == "/api/update/state":
+                self._json(200, {"ok": True, **updater.public_state()})
                 return
             if path == "/api/panel/summary":
                 self._json(200, {"ok": True, **hub.panel_summary()})
@@ -425,7 +448,8 @@ class Handler(BaseHTTPRequestHandler):
                     kind, limit, topic=topic or None, agent=agent or None, offset=offset)})
                 return
             if path == "/api/settings":
-                self._json(200, {"ok": True, **autostart.info(), "tidy": tidy_public(), "watch": watch_public()})
+                self._json(200, {"ok": True, **autostart.info(), "tidy": tidy_public(),
+                                 "watch": watch_public(), "update": update_settings_public()})
                 return
             if path == "/api/sessions":
                 self._json(200, {"ok": True, **watcher.list_sessions()})
@@ -525,6 +549,26 @@ class Handler(BaseHTTPRequestHandler):
                 autostart.set_enabled(enabled)
                 self._json(200, {"ok": True, **autostart.info()})
                 return
+            if path == "/api/update/check":
+                self._json(200, {"ok": True, **updater.start_check(auto_download=True)})
+                return
+            if path == "/api/update/download":
+                self._json(200, {"ok": True, **updater.start_download()})
+                return
+            if path == "/api/update/apply":
+                r = updater.apply()
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/settings/update":
+                kw = {}
+                if "auto" in body:
+                    kw["auto"] = bool(body.get("auto"))
+                if "mirrors" in body:
+                    kw["mirrors"] = body.get("mirrors")
+                if kw:
+                    updater.set_update_config(**kw)
+                self._json(200, {"ok": True, "update": update_settings_public()})
+                return
             if path == "/api/settings/tidy":
                 kw = {}
                 if "on" in body:
@@ -612,8 +656,10 @@ def main():
         logger.info("port %s unavailable, another kernel is probably running (%s); exiting", cfg["port"], e)
         return
     logger.info("memory-hub kernel started on 127.0.0.1:%s pid=%s", cfg["port"], os.getpid())
+    updater.init()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_watch_loop, daemon=True).start()
+    threading.Thread(target=_update_loop, daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

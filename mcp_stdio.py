@@ -10,6 +10,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, BASE)
 from paths import BASE as _DATA_BASE  # noqa: E402
+import version  # noqa: E402
 
 BASE = _DATA_BASE
 CONFIG_PATH = os.path.join(BASE, "config.json")
@@ -201,7 +202,7 @@ def main():
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": params.get("protocolVersion") or "2024-11-05",
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "memory-hub", "version": "0.1.0"},
+                "serverInfo": {"name": "memory-hub", "version": version.VERSION},
                 "instructions": INSTRUCTIONS,
             }})
         elif method in ("notifications/initialized", "notifications/cancelled"):

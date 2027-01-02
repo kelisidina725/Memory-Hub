@@ -155,6 +155,8 @@
   .opmsg.err { color: var(--bad); }
   .opmsg.ok { color: var(--accent); }
   .opmsg a { color: var(--info); text-decoration: none; border-bottom: 1px dashed var(--info); margin-left: 6px; cursor: pointer; }
+  .upd-bar { height: 6px; margin-top: 8px; border-radius: 999px; background: var(--inset); overflow: hidden; }
+  .upd-bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: var(--accent); transition: width .3s; }
   .empty { color: var(--ink-3); padding: 4px 0; font-size: 13px; }
 
   /* 记忆库 */
@@ -632,6 +634,24 @@
           </div>
         </div>
 
+        <div class="card">
+          <div class="card-h"><h2>软件更新</h2><span class="hint" id="set-upd-ver">当前版本</span></div>
+          <div class="card-b">
+            <div class="switch-row">
+              <div class="txt"><b>自动检测更新</b><p>启动后与每天检测一次 GitHub Releases；发现新版先在后台用镜像源下载，不影响前台使用。</p></div>
+              <label class="sw"><input type="checkbox" id="set-upd-auto"><i></i></label>
+            </div>
+            <div id="upd-state" class="opmsg" style="margin-top:10px">尚未检测</div>
+            <div class="upd-bar" id="upd-bar" style="display:none"><i id="upd-bar-fill"></i></div>
+            <div class="inline-btns" style="margin-top:10px">
+              <button class="btn sm" id="set-upd-check" type="button">检查更新</button>
+              <button class="btn sm" id="set-upd-retry" type="button" style="display:none">重试下载</button>
+              <button class="btn sm primary" id="set-upd-apply" type="button" style="display:none">立即重启更新</button>
+              <span id="set-upd-msg" class="opmsg" style="margin:0"></span>
+            </div>
+          </div>
+        </div>
+
         <div class="card wide">
           <div class="card-h"><h2>Agent 读取状态</h2><span class="hint">谁读过、何时读、是否已读最新交接卡</span></div>
           <div class="card-b"><div id="agents"></div></div>
@@ -728,6 +748,27 @@
       <label for="h-files">改动文件</label><textarea id="h-files"></textarea>
       <label for="h-open">未决问题</label><textarea id="h-open"></textarea>
       <div class="actions"><button class="btn primary" id="h-save">写入交接卡</button><span id="h-msg" class="msg"></span></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 更新就绪弹窗 ============ -->
+<div class="modal-mask" id="upd-modal">
+  <div class="card modal" style="width:min(540px,100%)">
+    <div class="modal-h">
+      <h2>更新已就绪</h2>
+      <button class="btn sm" id="upd-modal-close" type="button">稍后</button>
+    </div>
+    <div style="padding:4px 0 2px">
+      <p id="upd-modal-text" style="margin:0 0 10px;line-height:1.7"></p>
+      <details id="upd-modal-notes-box" style="display:none">
+        <summary style="cursor:pointer;font-size:13px;color:var(--ink-3)">查看更新说明</summary>
+        <pre id="upd-modal-notes" style="white-space:pre-wrap;font:12.5px/1.65 inherit;margin:8px 0 0;max-height:200px;overflow:auto"></pre>
+      </details>
+      <div class="inline-btns" style="margin-top:16px;justify-content:flex-end">
+        <button class="btn" id="upd-modal-later" type="button">稍后</button>
+        <button class="btn primary" id="upd-modal-apply" type="button">立即重启更新</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1716,6 +1757,10 @@ function renderSettingsPage(se) {
     ? `已导入 ${cat.providers || 0} 供应商 / ${cat.models || 0} 模型 · ${String(cat.imported_at).replace('T', ' ')}`
     : '尚未导入 magpie 供应商配置';
 
+  const up = s.update || {};
+  const ua = $('#set-upd-auto');
+  if (ua && document.activeElement !== ua) ua.checked = up.auto !== false;
+
   renderAgentsConfig(hubData.agentsConfig || {});
   renderAgentsRead();
   renderCustomProviders(t.custom || []);
@@ -2091,6 +2136,155 @@ $('#h-save').onclick = (e) => withBusy(e.target, async () => {
   } catch (e2) { setMsg('#h-msg', '写入失败：' + e2.message, 'err'); }
 });
 
+/* ---------- 软件更新 ---------- */
+let updState = null;
+let updPrompted = localStorage.getItem('mh-upd-prompted') || '';
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
+  return n + ' B';
+}
+
+function renderUpdate(st) {
+  const s = st || {};
+  const status = s.status || 'idle';
+  const p = s.progress || {};
+  const cur = s.current || (st && st.current) || '';
+  const ver = $('#set-upd-ver');
+  if (ver && cur) ver.textContent = '当前 v' + cur;
+  const txt = $('#upd-state');
+  if (!txt) return;
+  const bar = $('#upd-bar'), fill = $('#upd-bar-fill');
+  const btnCheck = $('#set-upd-check'), btnRetry = $('#set-upd-retry'), btnApply = $('#set-upd-apply');
+  const last = s.last_check ? '上次检测 ' + String(s.last_check).replace('T', ' ') : '';
+  let text = '';
+  if (status === 'checking') text = '正在检测更新…';
+  else if (status === 'up_to_date') text = `已是最新版本 v${cur}` + (last ? ' · ' + last : '');
+  else if (status === 'update_available') text = `发现新版本 v${s.latest}，准备后台下载…`;
+  else if (status === 'downloading') {
+    const pct = Math.max(0, Math.min(100, p.percent || 0));
+    text = `后台下载 v${s.latest}：${pct}%` +
+      (p.total ? ` · ${fmtBytes(p.done || 0)}/${fmtBytes(p.total)}` : '') +
+      (p.speed ? ` · ${fmtBytes(p.speed)}/s` : '') +
+      (p.source ? ` · 来源 ${p.source}` : '') +
+      (p.asset ? ` · ${p.asset}` : '');
+  } else if (status === 'ready') text = `新版本 v${s.latest} 已下载完成，重启后生效`;
+  else if (status === 'applying') text = `正在重启并安装 v${s.latest}…`;
+  else if (status === 'error') text = '更新失败：' + (s.error || '未知错误');
+  else text = `当前版本 v${cur}` + (last ? ' · ' + last : ' · 尚未检测');
+  if (status === 'ready' && s.frozen === false) text += '（源码运行模式不支持自动替换）';
+  txt.textContent = text;
+  txt.className = 'opmsg ' + (status === 'error' ? 'err' : (status === 'ready' || status === 'up_to_date' ? 'ok' : ''));
+  const downloading = status === 'downloading';
+  if (bar) bar.style.display = downloading ? '' : 'none';
+  if (fill) fill.style.width = (downloading ? Math.max(2, Math.min(100, p.percent || 0)) : 0) + '%';
+  const busy = ['checking', 'downloading', 'applying'].includes(status);
+  if (btnCheck) {
+    btnCheck.style.display = status === 'ready' ? 'none' : '';
+    btnCheck.disabled = busy;
+    btnCheck.textContent = status === 'error' ? '重新检测' : '检查更新';
+  }
+  if (btnRetry) btnRetry.style.display = (status === 'error' && s.latest && (s.assets || []).length && s.frozen !== false) ? '' : 'none';
+  if (btnApply) btnApply.style.display = (status === 'ready' && s.frozen !== false) ? '' : 'none';
+}
+
+function openUpdateModal(st) {
+  const s = st || {};
+  $('#upd-modal-text').textContent = '';
+  const p = document.createElement('span');
+  p.textContent = '新版本 ';
+  const b = document.createElement('b');
+  b.textContent = 'v' + (s.latest || '');
+  const rest = document.createElement('span');
+  rest.textContent = ' 已在后台下载完成，重启后生效。更新时会替换本地程序文件并自动重启，期间正在进行的操作会中断。';
+  $('#upd-modal-text').append(p, b, rest);
+  const notes = String(s.notes || '').trim();
+  $('#upd-modal-notes-box').style.display = notes ? '' : 'none';
+  $('#upd-modal-notes').textContent = notes;
+  $('#upd-modal-notes-box').open = false;
+  $('#upd-modal').classList.add('on');
+}
+function closeUpdateModal() {
+  const m = $('#upd-modal');
+  if (m) m.classList.remove('on');
+}
+
+function maybePromptUpdate(st) {
+  if (!st || st.status !== 'ready') return;
+  const v = st.latest || '';
+  if (!v || v === updPrompted) return;
+  updPrompted = v;
+  try { localStorage.setItem('mh-upd-prompted', v); } catch (e) {}
+  openUpdateModal(st);
+}
+
+async function applyUpdate(btn) {
+  const st = updState || {};
+  if (!confirm(`立即重启并更新到 v${st.latest || ''}？\n更新期间正在进行的整理或工具调用会中断，重启后自动恢复。`)) return;
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '正在重启…'; }
+  setMsg('#set-upd-msg', '正在重启并安装更新…');
+  try {
+    await api('/api/update/apply', { method: 'POST', body: {} });
+    closeUpdateModal();
+  } catch (e) {
+    setMsg('#set-upd-msg', '应用更新失败：' + e.message, 'err');
+    toast('更新失败：' + e.message);
+    if (btn) { btn.disabled = false; btn.textContent = old; }
+  }
+}
+
+async function pollUpdate() {
+  try {
+    const st = await api('/api/update/state');
+    updState = st;
+    renderUpdate(st);
+    maybePromptUpdate(st);
+  } catch (e) { /* 内核暂时不可用，保留上次状态 */ }
+}
+
+$('#set-upd-auto').onchange = async (e) => {
+  const want = e.target.checked;
+  try {
+    await api('/api/settings/update', { method: 'POST', body: { auto: want } });
+    toast(want ? '已开启自动检测更新' : '已关闭自动检测更新');
+  } catch (err) {
+    e.target.checked = !want;
+    toast('设置失败：' + err.message);
+  }
+};
+$('#set-upd-check').onclick = async (e) => {
+  e.target.disabled = true;
+  setMsg('#set-upd-msg', '已发起检测…');
+  try {
+    const d = await api('/api/update/check', { method: 'POST', body: {} });
+    if (d.started === false) setMsg('#set-upd-msg', d.status === 'downloading' ? '正在后台下载更新' : (d.status === 'ready' ? '更新已下载完成，可直接重启安装' : ''));
+    else setMsg('#set-upd-msg', '');
+    pollUpdate();
+  } catch (err) {
+    setMsg('#set-upd-msg', '检测失败：' + err.message, 'err');
+    e.target.disabled = false;
+  }
+};
+$('#set-upd-retry').onclick = async () => {
+  try {
+    const d = await api('/api/update/download', { method: 'POST', body: {} });
+    if (d.started === false && d.error) toast(d.error);
+    setMsg('#set-upd-msg', '');
+    pollUpdate();
+  } catch (e) { toast('重试失败：' + e.message); }
+};
+$('#set-upd-apply').onclick = (e) => applyUpdate(e.target);
+$('#upd-modal-apply').onclick = (e) => applyUpdate(e.target);
+$('#upd-modal-close').onclick = closeUpdateModal;
+$('#upd-modal-later').onclick = closeUpdateModal;
+$('#upd-modal').addEventListener('click', (e) => { if (e.target === $('#upd-modal')) closeUpdateModal(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeUpdateModal(); });
+setInterval(pollUpdate, 2000);
+
 /* ---------- 刷新 ---------- */
 $('#btn-refresh').onclick = (e) => withBusy(e.target, load);
 $('#agent-filter').onchange = (e) => { agentFilter = e.target.value; applyAgentFilter(); };
@@ -2100,7 +2294,7 @@ setInterval(() => { if ($('#auto').checked) load(); }, 15000);
 const first = location.hash.slice(1);
 if (first && $('#page-' + first)) go(first);
 if (/[?&]adv=1/.test(location.search)) { const d = $('#adv'); if (d) d.open = true; }
-loadAgentIcons().finally(() => load());
+loadAgentIcons().finally(() => { load(); pollUpdate(); });
 </script>
 </body>
 </html>

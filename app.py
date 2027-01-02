@@ -43,6 +43,34 @@ def _make_tray_image():
     return img
 
 
+def _update_notify(icon, state):
+    """Tray balloon when an update finished downloading while the panel window is hidden."""
+    import json
+    import urllib.request
+    import mcp_stdio
+    notified = ""
+    base = f"http://127.0.0.1:{int(mcp_stdio.CFG['port'])}"
+    while True:
+        time.sleep(20)
+        try:
+            req = urllib.request.Request(base + "/api/update/state",
+                                         headers={"x-hub-token": mcp_stdio.CFG["token"]})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                st = json.load(r)
+        except Exception:
+            continue
+        latest = str(st.get("latest") or "")
+        if st.get("status") != "ready" or not latest or latest == notified:
+            continue
+        if state.get("visible"):
+            continue  # panel shows its own modal prompt
+        notified = latest
+        try:
+            icon.notify(f"新版本 v{latest} 已下载完成，打开面板点击「立即重启更新」即可生效。", "memory-hub 更新")
+        except Exception:
+            pass
+
+
 def _gui(start_hidden):
     import autostart
     import mcp_stdio
@@ -51,7 +79,7 @@ def _gui(start_hidden):
 
     mcp_stdio.ensure_kernel()
     url = f"http://127.0.0.1:{mcp_stdio.CFG['port']}/"
-    state = {"quitting": False}
+    state = {"quitting": False, "visible": not start_hidden}
     window = webview.create_window("memory-hub · 控制面板", url, width=1320, height=880,
                                    min_size=(960, 640), hidden=start_hidden)
 
@@ -59,6 +87,7 @@ def _gui(start_hidden):
         try:
             if window is not None:
                 window.show()
+                state["visible"] = True
         except Exception:
             pass
 
@@ -67,6 +96,7 @@ def _gui(start_hidden):
             return True
         try:
             window.hide()
+            state["visible"] = False
         except Exception:
             pass
         return False
@@ -93,6 +123,7 @@ def _gui(start_hidden):
     )
     icon = pystray.Icon("memory-hub", _make_tray_image(), "memory-hub", menu)
     threading.Thread(target=icon.run, daemon=True).start()
+    threading.Thread(target=_update_notify, args=(icon, state), daemon=True).start()
 
     def on_loaded():
         if not start_hidden:
