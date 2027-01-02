@@ -461,6 +461,7 @@
           <div class="tidy-head">
             <h2>最近整理</h2>
             <span class="pill plain" id="ai-state">记忆整理：准备中</span>
+            <span class="hint" id="ai-progress" style="display:none;color:var(--ink-2);font-variant-numeric:tabular-nums"></span>
             <span class="hint">读取已结束的对话和已有记忆文件，提炼新记忆；再合并重复、归并主题、合并同义并归档过时记忆；个人信息类不参与整理</span>
           </div>
           <div id="op-msg" class="opmsg" style="margin-top:4px"></div>
@@ -479,6 +480,7 @@
               <button type="button" data-scan-days="0" role="menuitem">扫描全部历史对话<small>把本机所有历史会话都提炼一遍，较慢且费用更高</small></button>
             </div>
           </div>
+          <button class="btn sm danger" id="op-ai-cancel" style="display:none" title="中断本次整理，并自动回滚已经做出的改动">中断整理</button>
         </div>
       </div>
 
@@ -616,7 +618,7 @@
       <div class="head">
         <div>
           <h1>设置</h1>
-          <p>常用的开关都在上面；只有需要看模型目录、监听细节或配置自定义供应商时，才需要展开下面的高级设置。</p>
+          <p>常用的开关都在上面；只有需要看模型目录或配置自定义供应商时，才需要展开下面的高级设置。</p>
         </div>
       </div>
 
@@ -630,7 +632,7 @@
             </div>
             <div id="set-autostart-msg" class="opmsg" style="margin-top:4px"></div>
             <div class="switch-row" style="margin-top:6px">
-              <div class="txt"><b>定时自动整理</b><p>每隔设定小时数自动把重复的记忆合并、相似的内容归到一起，支持小数（如 0.5 = 每半小时）。涉及个人信息的记忆（姓名、电话、住址、账号密码、健康、财务等）一律不会整理，这是红线。</p></div>
+              <div class="txt"><b>定时自动整理</b><p>每隔设定小时数自动整理一次：读取已结束的对话和记忆文件提炼新记忆，再合并重复、归并主题、合并同义并归档过时记忆，支持小数（如 0.5 = 每半小时）。涉及个人信息的记忆（姓名、电话、住址、账号密码、健康、财务等）一律不会整理，这是红线。</p></div>
               <label class="sw"><input type="checkbox" id="set-tidy-on"><i></i></label>
             </div>
             <div class="field">
@@ -701,7 +703,7 @@
       <details class="adv" id="adv">
         <summary>
           高级设置
-          <span class="pill plain" style="font-weight:400">供应商与模型 · 监听细节 · 自定义供应商</span>
+          <span class="pill plain" style="font-weight:400">供应商与模型 · 自定义供应商</span>
           <span class="chev">▾</span>
         </summary>
         <div class="adv-b">
@@ -721,13 +723,6 @@
               <button class="btn sm" id="set-mem-import">从 magpie 导入记忆</button>
               <span id="set-mem-import-msg" class="opmsg" style="margin:0"></span>
             </div>
-          </div>
-          <div class="adv-item">
-            <h4>监听细节</h4>
-            <p>6 个助手的会话来源、检查间隔与开始记录时间。</p>
-            <div class="kv"><span>检查间隔</span><span id="kv-interval">-</span></div>
-            <div class="kv"><span>开始记录</span><span id="kv-since">-</span></div>
-            <div class="kv"><span>来源</span><span>WorkBuddy / DeepSeek Harness / OpenCode / Claude / 夸克 / 豆包</span></div>
           </div>
           <div class="adv-item wide">
             <h4>自定义供应商</h4>
@@ -874,6 +869,8 @@ async function loadAgentIcons(force) {
 }
 
 let aiWasRunning = false;
+let aiProgressTimer = null;
+let aiCurrentState = null;
 let agentFilter = '';
 let itemKind = '';
 let itemStatus = '';
@@ -1291,33 +1288,107 @@ function aiResultText(ai) {
     : '整理完成，没有发现需要整理的内容，记忆本已经很整洁。';
 }
 
+function fmtClock(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+function fmtEta(sec) {
+  sec = Math.max(5, Math.round(Number(sec) || 0));
+  if (sec < 60) return `${Math.round(sec / 5) * 5} 秒`;
+  const mins = sec / 60;
+  if (mins < 10) return `${Math.round(mins * 2) / 2} 分钟`;
+  if (mins < 60) return `${Math.round(mins)} 分钟`;
+  const h = Math.floor(mins / 60), mm = Math.round(mins % 60);
+  return mm ? `${h} 小时 ${mm} 分钟` : `${h} 小时`;
+}
+function updateAiProgress() {
+  const el = $('#ai-progress');
+  const pill = $('#ai-state');
+  const ai = aiCurrentState || {};
+  if (!el) return;
+  if (!ai.running) {
+    el.style.display = 'none';
+    el.textContent = '';
+    if (aiProgressTimer) { clearInterval(aiProgressTimer); aiProgressTimer = null; }
+    return;
+  }
+  const started = Number(ai.started_at) || Date.now();
+  const elapsed = Math.max(0, (Date.now() - started) / 1000);
+  const est = ai.estimate || {};
+  const ready = est.ready === true && est.seconds != null;
+  let text = `已用 ${fmtClock(elapsed)}`;
+  let tip = '';
+  if (ai.cancel_requested) {
+    text += ' · 正在中断并回滚…';
+  } else if (ready) {
+    text += ` / 预计约 ${fmtEta(est.seconds)}`;
+  } else {
+    text += ' / 正在估算预计时长…';
+  }
+  if (ready) {
+    const bits = [`约 ${Number(est.sessions || 0)} 个会话`];
+    if (Number(est.files || 0) > 0) bits.push(`${Number(est.files)} 个记忆文件`);
+    bits.push(`${Number(est.memories || 0)} 条记忆`);
+    tip = `本次预计要整理：${bits.join('、')}\n预计耗时：约 ${fmtEta(est.seconds)}`;
+    if (Number(est.total_sessions || 0) > Number(est.sessions || 0)) {
+      tip += `\n（待整理会话共 ${Number(est.total_sessions)} 个，本次先整理 ${Number(est.sessions)} 个）`;
+    }
+    if (Number(est.total_files || 0) > Number(est.files || 0)) {
+      tip += `\n（待整理记忆文件共 ${Number(est.total_files)} 个，本次先整理 ${Number(est.files)} 个）`;
+    }
+  } else if (!ai.cancel_requested) {
+    tip = '正在估算本次要整理的会话数与记忆数…';
+  }
+  el.textContent = text;
+  el.title = tip;
+  if (pill) pill.title = tip;
+  el.style.display = '';
+}
+
 function renderAI(st) {
   const ai = (st && st.ai_tidy) || {};
+  aiCurrentState = ai;
   const pill = $('#ai-state');
   const btn = $('#op-ai');
   const sbtn = $('#set-tidy-now');
   const smsg = $('#set-tidy-now-msg');
+  const cancelBtn = $('#op-ai-cancel');
   if (ai.running) {
-    pill.textContent = '记忆整理：正在检查…';
+    pill.textContent = ai.cancel_requested ? '记忆整理：正在中断…' : '记忆整理：整理中…';
     pill.className = 'pill warn';
     btn.disabled = true;
-    btn.textContent = '整理中…';
+    btn.textContent = ai.cancel_requested ? '中断中…' : '整理中…';
     if (sbtn) { sbtn.disabled = true; sbtn.textContent = '整理中…'; }
     if (smsg) { smsg.textContent = '正在自动检查重复内容，请稍候…'; smsg.className = 'opmsg'; }
+    if (cancelBtn) {
+      cancelBtn.style.display = '';
+      cancelBtn.disabled = !!ai.cancel_requested;
+      cancelBtn.textContent = ai.cancel_requested ? '正在中断…' : '中断整理';
+    }
+    if (ai.cancel_requested) setMsg('#op-msg', '正在中断整理，并回滚本次改动…');
   } else {
+    if (cancelBtn) { cancelBtn.style.display = 'none'; cancelBtn.disabled = false; cancelBtn.textContent = '中断整理'; }
     btn.disabled = false;
     btn.textContent = '整理记忆';
     if (sbtn) { sbtn.disabled = false; sbtn.textContent = '现在整理'; }
     if (smsg) {
-      smsg.textContent = ai.ok === true ? '上次整理完成' : ai.ok === false ? '上次整理没完成，可以重试' : '';
-      smsg.className = 'opmsg ' + (ai.ok === true ? 'ok' : ai.ok === false ? 'err' : '');
+      smsg.textContent = ai.cancelled ? '上次整理已中断，改动已回滚'
+        : ai.ok === true ? '上次整理完成' : ai.ok === false ? '上次整理没完成，可以重试' : '';
+      smsg.className = 'opmsg ' + (ai.cancelled ? '' : ai.ok === true ? 'ok' : ai.ok === false ? 'err' : '');
     }
-    if (ai.ok === true) { pill.textContent = '记忆整理：已完成'; pill.className = 'pill ok'; }
+    if (ai.cancelled) { pill.textContent = '记忆整理：已中断'; pill.className = 'pill plain'; }
+    else if (ai.ok === true) { pill.textContent = '记忆整理：已完成'; pill.className = 'pill ok'; }
     else if (ai.ok === false) { pill.textContent = '记忆整理：未完成'; pill.className = 'pill bad'; }
     else { pill.textContent = '记忆整理：空闲'; pill.className = 'pill plain'; }
   }
+  if (ai.running && !aiProgressTimer) aiProgressTimer = setInterval(updateAiProgress, 1000);
+  updateAiProgress();
   if (aiWasRunning && !ai.running) {
-    if (ai.ok) {
+    if (ai.cancelled) {
+      setMsg('#op-msg', ai.cancel_message || '已中断整理，改动已自动回滚。', ai.error ? 'err' : 'ok');
+      if (smsg) { smsg.textContent = '上次整理已中断，改动已回滚'; smsg.className = 'opmsg'; }
+    } else if (ai.ok) {
       setMsg('#op-msg', aiResultText(ai), 'ok');
       if (smsg) { smsg.textContent = '整理完成'; smsg.className = 'opmsg ok'; }
     } else {
@@ -1985,6 +2056,7 @@ function renderSettingsPage(se) {
   if (t.last) parts.push('上次成功 ' + String(t.last).replace('T', ' '));
   if (t.last_model) parts.push('模型 ' + t.last_model);
   if (t.last_result === 'failed' && t.last_error) parts.push('失败：' + String(t.last_error).slice(0, 80));
+  if (t.last_result === 'cancelled') parts.push('上次整理已中断，改动已回滚');
   $('#set-tidy-msg').textContent = parts.join(' · ') || '尚未运行过';
 
   const w = s.watch || {};
@@ -1999,8 +2071,6 @@ function renderSettingsPage(se) {
   $('#watch-on-tip').textContent = w.on
     ? `每 ${wstep} 秒自动检查 6 个助手的会话，只读，不会改动任何文件。`
     : '打开后会定时检查各助手的会话，发现中断的对话会列在这里。';
-  $('#kv-interval').textContent = wstep + ' 秒';
-  $('#kv-since').textContent = w.since ? String(w.since).replace('T', ' ') : '-';
 
   // 高级设置 kv
   $('#kv-catalog').textContent = cat.imported_at
@@ -2223,7 +2293,11 @@ async function startAiTidy(origin, days) {
     : '已开始整理记忆（扫描最近 7 天对话与已有记忆文件），请稍候…');
   try {
     const d = await api('/api/panel/ai_tidy', { method: 'POST', body });
-    if (d.started === false) setMsg(msgSel, '记忆整理正在进行中，请稍候');
+    if (d.started === false) {
+      setMsg(msgSel, d.error ? ('启动失败：' + d.error) : '记忆整理正在进行中，请稍候', d.error ? 'err' : '');
+      await load();
+      return;
+    }
     aiWasRunning = true;
     await load();
   } catch (e) {
@@ -2251,6 +2325,22 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.scan-wrap')) closeScanMenu();
 });
 $('#set-tidy-now').onclick = () => startAiTidy('settings');
+$('#op-ai-cancel').onclick = async () => {
+  const btn = $('#op-ai-cancel');
+  if (!confirm('中断正在进行的整理？本次整理已经做出的改动会自动回滚。')) return;
+  btn.disabled = true;
+  btn.textContent = '正在中断…';
+  setMsg('#op-msg', '正在中断整理，并回滚本次改动…');
+  try {
+    const d = await api('/api/panel/ai_tidy_cancel', { method: 'POST', body: {} });
+    if (!d.cancelled && !d.cancelling) setMsg('#op-msg', '整理已经结束，无需中断');
+  } catch (e) {
+    setMsg('#op-msg', '中断失败：' + e.message, 'err');
+    btn.disabled = false;
+    btn.textContent = '中断整理';
+  }
+  await load();
+};
 
 /* ---------- 设置动作 ---------- */
 $('#set-autostart').onchange = async (e) => {

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -22,6 +23,8 @@ import llm  # noqa: E402
 import updater  # noqa: E402
 import version  # noqa: E402
 import watcher  # noqa: E402
+import sessions  # noqa: E402
+import ai_distill  # noqa: E402
 
 BASE = paths.BASE
 RES = paths.RES
@@ -232,30 +235,186 @@ def dispatch_tool(name, a):
 STARTED_AT = time.time()
 AI_LOCK = threading.Lock()
 AI_STATE = {"running": False, "started_at": None, "finished_at": None,
-            "ok": None, "steps": [], "output": "", "error": "", "model": ""}
+            "ok": None, "steps": [], "output": "", "error": "", "model": "",
+            "days": 7, "cancelled": False, "cancel_requested": False,
+            "cancel_message": "", "estimate": None, "run_id": 0}
+_PROC_REF = {"proc": None}
 
 
-def _run_ai_pipeline(model, trigger="panel-ai", days=7):
+def _tidy_snapshot_path():
+    return hub.DB_PATH + ".tidy-snap"
+
+
+def _make_tidy_snapshot():
+    """Back up the whole DB before a tidy run so an interrupt can roll it back."""
+    path = _tidy_snapshot_path()
+    tmp = path + ".tmp"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    src = hub.connect()
+    try:
+        dst = sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    os.replace(tmp, path)
+
+
+def _restore_tidy_snapshot():
+    path = _tidy_snapshot_path()
+    if not os.path.exists(path):
+        return False
+    last_err = None
+    for attempt in range(4):
+        src = dst = None
+        try:
+            src = sqlite3.connect(path)
+            dst = sqlite3.connect(hub.DB_PATH, timeout=15)
+            dst.execute("PRAGMA busy_timeout=15000")
+            src.backup(dst)
+            try:
+                dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+            break
+        except sqlite3.OperationalError as e:
+            last_err = e
+            time.sleep(0.3 * (attempt + 1))
+        finally:
+            if dst is not None:
+                dst.close()
+            if src is not None:
+                src.close()
+    else:
+        raise last_err
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return True
+
+
+def _discard_tidy_snapshot():
+    path = _tidy_snapshot_path()
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _kill_proc_tree(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True, creationflags=0x08000000, timeout=10)
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _compute_tidy_estimate(days, run_id):
+    """Estimate workload (sessions / files / memories) and duration for the running tidy."""
+    est = {"ready": False}
+    try:
+        existing = {}
+        try:
+            existing = hub.distill_sources()
+        except Exception:
+            pass
+        try:
+            docs = sessions.collect_sessions(days=days)
+        except Exception:
+            docs = []
+        todo_s = 0
+        for d in docs:
+            prev = existing.get(d["key"])
+            if prev and not prev.get("error") and prev.get("digest") == d.get("digest"):
+                continue
+            todo_s += 1
+        try:
+            fdocs = sessions.collect_memory_sources()
+        except Exception:
+            fdocs = []
+        todo_f = 0
+        for d in fdocs:
+            prev = existing.get(d["key"])
+            if prev and not prev.get("error") and prev.get("digest") == d.get("digest"):
+                continue
+            todo_f += 1
+        memories = 0
+        scopes = 0
+        projects = 0
+        con = hub.connect()
+        try:
+            rows = con.execute(
+                "SELECT i.content, i.topic_id, t.project_id FROM items i JOIN topics t ON t.id=i.topic_id "
+                "WHERE i.status='active' AND t.status='active'").fetchall()
+            personal_topics = {r["topic_id"] for r in rows if hub.is_personal_memory(r["content"])}
+            kept = [r for r in rows if r["topic_id"] not in personal_topics]
+            memories = len(kept)
+            scopes = len({r["project_id"] for r in kept})
+            projects = con.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        finally:
+            con.close()
+        sched_s = min(todo_s, ai_distill.MAX_SESSIONS_PER_RUN)
+        sched_f = min(todo_f, ai_distill.MAX_FILES_PER_RUN)
+        workers = max(1, int(getattr(ai_distill, "MAX_WORKERS", 3)))
+        batches = (sched_s + sched_f + workers - 1) // workers
+        secs = (15 + batches * 35 + min(scopes, 8) * 7
+                + min(projects, 6) * 7 + min(memories, 840) * 0.08)
+        est = {"ready": True, "sessions": sched_s, "files": sched_f,
+               "total_sessions": todo_s, "total_files": todo_f,
+               "memories": memories, "seconds": int(round(max(15, secs) / 5.0) * 5)}
+        with AI_LOCK:
+            if AI_STATE.get("running") and AI_STATE.get("run_id") == run_id:
+                AI_STATE["estimate"] = est
+    except Exception:
+        logger.exception("tidy estimate failed")
+        with AI_LOCK:
+            if AI_STATE.get("running") and AI_STATE.get("run_id") == run_id:
+                AI_STATE["estimate"] = est
+
+
+def _run_ai_pipeline(model, trigger="panel-ai", days=7, run_id=0):
     global AI_STATE
     steps = []
     out = ""
     ok = True
     err = ""
-    env = dict(os.environ)
+    cancelled = False
+    env = paths.clean_env()
     env["MEMORY_HUB_MODEL"] = model or ""
     env["MEMORY_HUB_DISTILL_DAYS"] = str(int(days or 0))
     tag = "all" if not int(days or 0) else f"{int(days)}d"
     logger.info("ai pipeline start: trigger=%s days=%s model=%r", trigger, tag, model or "")
+
+    def _is_cancelled():
+        return bool(AI_STATE.get("cancel_requested"))
+
     local = None
     try:
-        local = hub.memory_tidy(agent=trigger, record=False)
-        out += json.dumps(local, ensure_ascii=False) + "\n"
-    except Exception:
-        logger.exception("local tidy failed")
-    for script in ("ai_distill.py", "ai_tidy.py", "ai_merge_topics.py", "ai_dream.py"):
-        steps.append(script)
-        AI_STATE["steps"] = list(steps)
-        try:
+        if not _is_cancelled():
+            try:
+                local = hub.memory_tidy(agent=trigger, record=False)
+                out += json.dumps(local, ensure_ascii=False) + "\n"
+            except Exception:
+                logger.exception("local tidy failed")
+        for script in ("ai_distill.py", "ai_tidy.py", "ai_merge_topics.py", "ai_dream.py"):
+            if _is_cancelled():
+                cancelled = True
+                break
+            steps.append(script)
+            AI_STATE["steps"] = list(steps)
             kw = {}
             job_out = os.path.join(LOG_DIR, f"job-{os.getpid()}-{script}.out")
             env["MEMORY_HUB_JOB_OUT"] = job_out
@@ -267,26 +426,91 @@ def _run_ai_pipeline(model, trigger="panel-ai", days=7):
             else:
                 cmd = [sys.executable, os.path.join(BASE, script)]
             script_timeout = 3600 if script == "ai_distill.py" else 240
+            proc = None
+            so = se = ""
+            timed_out = False
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=script_timeout, cwd=BASE, env=env, **kw)
-                out += r.stdout
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, cwd=BASE, env=env, **kw)
+                _PROC_REF["proc"] = proc
+                deadline = time.time() + script_timeout
+                while proc.poll() is None:
+                    if _is_cancelled():
+                        cancelled = True
+                        break
+                    if time.time() > deadline:
+                        timed_out = True
+                        break
+                    time.sleep(0.2)
+                if (cancelled or timed_out) and proc.poll() is None:
+                    _kill_proc_tree(proc)
+                    try:
+                        proc.wait(timeout=10)
+                    except Exception:
+                        pass
+                try:
+                    so, se = proc.communicate(timeout=10)
+                except Exception:
+                    pass
+                out += so or ""
                 if os.path.exists(job_out):
                     with open(job_out, encoding="utf-8", errors="replace") as f:
                         out += f.read()
+            except Exception as e:
+                ok = False
+                err = f"{type(e).__name__}: {e}"
             finally:
+                _PROC_REF["proc"] = None
                 if os.path.exists(job_out):
                     try:
                         os.remove(job_out)
                     except OSError:
                         pass
-            if r.returncode != 0:
-                ok = False
-                err = (r.stderr or r.stdout or "").strip()[-400:]
+            if cancelled:
                 break
-        except Exception as e:  # timeout or spawn failure
-            ok = False
-            err = f"{type(e).__name__}: {e}"
-            break
+            if not ok:
+                break
+            if timed_out:
+                ok = False
+                err = f"{script} 超时（{script_timeout} 秒）"
+                break
+            if proc is None or proc.returncode != 0:
+                ok = False
+                err = (se or so or "").strip()[-400:]
+                break
+    except Exception as e:
+        ok = False
+        err = f"{type(e).__name__}: {e}"
+
+    if cancelled or _is_cancelled():
+        restore_err = ""
+        restored = False
+        try:
+            restored = _restore_tidy_snapshot()
+        except Exception as e:
+            logger.exception("tidy rollback failed")
+            restore_err = f"{type(e).__name__}: {e}"
+        done_at = datetime.now().isoformat(timespec="seconds")
+        try:
+            update_tidy(last_try=done_at, last_result="cancelled", last_error="")
+        except Exception:
+            logger.exception("recording tidy cancellation failed")
+        if restore_err:
+            msg = f"已中断，但回滚失败：{restore_err}"
+        elif restored:
+            msg = "已中断，改动已自动回滚"
+        else:
+            msg = "已中断"
+        logger.info("ai pipeline cancelled: %s", msg)
+        with AI_LOCK:
+            AI_STATE.update({"running": False, "finished_at": hub.now(), "ok": False,
+                             "cancelled": True, "cancel_requested": False,
+                             "output": out.strip()[-1200:], "error": restore_err,
+                             "cancel_message": msg})
+            AI_STATE["last_result"] = "cancelled"
+        return
+
+    _discard_tidy_snapshot()
     if ok:
         used = model or ""
         for line in out.splitlines():
@@ -327,6 +551,7 @@ def _run_ai_pipeline(model, trigger="panel-ai", days=7):
         logger.exception("recording tidy result failed")
     with AI_LOCK:
         AI_STATE.update({"running": False, "finished_at": hub.now(), "ok": ok,
+                         "cancelled": False, "cancel_requested": False, "cancel_message": "",
                          "output": out.strip()[-1200:], "error": err})
         AI_STATE["last_result"] = "ok" if ok else "failed"
 
@@ -341,11 +566,29 @@ def start_ai_pipeline(model=None, trigger="panel-ai", days=7):
     with AI_LOCK:
         if AI_STATE["running"]:
             return {"started": False, "running": True}
+        try:
+            _discard_tidy_snapshot()
+            _make_tidy_snapshot()
+        except Exception as e:
+            logger.exception("tidy snapshot failed")
+            return {"started": False, "running": False, "error": f"无法建立回滚快照：{e}"}
+        run_id = int(AI_STATE.get("run_id") or 0) + 1
         AI_STATE.update({"running": True, "started_at": hub.now(), "finished_at": None,
                          "ok": None, "steps": [], "output": "", "error": "", "model": model,
-                         "days": days})
-    threading.Thread(target=_run_ai_pipeline, args=(model, trigger, days), daemon=True).start()
+                         "days": days, "cancelled": False, "cancel_requested": False,
+                         "cancel_message": "", "estimate": {"ready": False}, "run_id": run_id})
+    threading.Thread(target=_compute_tidy_estimate, args=(days, run_id), daemon=True).start()
+    threading.Thread(target=_run_ai_pipeline, args=(model, trigger, days, run_id), daemon=True).start()
     return {"started": True, "running": True, "model": model, "days": days}
+
+
+def cancel_ai_pipeline():
+    """Request interruption of the running tidy; the pipeline rolls back its DB snapshot."""
+    with AI_LOCK:
+        if not AI_STATE.get("running"):
+            return {"cancelled": False, "running": False}
+        AI_STATE["cancel_requested"] = True
+    return {"cancelled": True, "cancelling": True}
 
 
 def update_settings_public():
@@ -523,6 +766,9 @@ class Handler(BaseHTTPRequestHandler):
                     days = 0
                 self._json(200, {"ok": True, **start_ai_pipeline(body.get("model"), days=7 if days is None else days)})
                 return
+            if path == "/api/panel/ai_tidy_cancel":
+                self._json(200, {"ok": True, **cancel_ai_pipeline()})
+                return
             if path == "/api/panel/handoff_status":
                 r = hub.handoff_set_status(int(body.get("id") or 0),
                                            str(body.get("status") or ""), actor="panel")
@@ -692,16 +938,66 @@ class Server(ThreadingHTTPServer):
         self.token = token
 
 
+_INSTANCE_LOCK = None
+
+
+def _acquire_instance_lock(port):
+    """Only one kernel per port may run; False means another one is alive."""
+    global _INSTANCE_LOCK
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.restype = wintypes.HANDLE
+            k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+            h = k32.CreateMutexW(None, False, f"Local\\memory-hub-kernel-{int(port)}")
+            err = ctypes.get_last_error()
+            if not h:
+                logger.warning("CreateMutex failed (err=%s); continuing without instance lock", err)
+                return True
+            if err == 183:  # ERROR_ALREADY_EXISTS
+                k32.CloseHandle(h)
+                return False
+            _INSTANCE_LOCK = h
+            return True
+        except Exception:
+            logger.exception("instance lock failed; continuing without it")
+            return True
+    try:
+        import fcntl
+        os.makedirs(hub.DATA_DIR, exist_ok=True)
+        f = open(os.path.join(hub.DATA_DIR, f"kernel-{int(port)}.lock"), "a+")
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _INSTANCE_LOCK = f
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return True
+
+
 def main():
     os.makedirs(LOG_DIR, exist_ok=True)
     cfg = load_config()
-    hub.init_db()
-    try:
-        srv = Server(("127.0.0.1", int(cfg["port"])), cfg["token"])
-    except OSError as e:
-        logger.info("port %s unavailable, another kernel is probably running (%s); exiting", cfg["port"], e)
+    port = int(cfg["port"])
+    if not _acquire_instance_lock(port):
+        logger.info("another kernel is already running on port %s; exiting", port)
         return
-    logger.info("memory-hub kernel started on 127.0.0.1:%s pid=%s", cfg["port"], os.getpid())
+    hub.init_db()
+    if os.path.exists(_tidy_snapshot_path()):
+        try:
+            _restore_tidy_snapshot()
+            hub.init_db()
+            logger.info("restored tidy snapshot left by an interrupted run")
+        except Exception:
+            logger.exception("restoring leftover tidy snapshot failed")
+    try:
+        srv = Server(("127.0.0.1", port), cfg["token"])
+    except OSError as e:
+        logger.info("port %s unavailable (%s); exiting", port, e)
+        return
+    logger.info("memory-hub kernel started on 127.0.0.1:%s pid=%s", port, os.getpid())
     updater.init()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     threading.Thread(target=_watch_loop, daemon=True).start()

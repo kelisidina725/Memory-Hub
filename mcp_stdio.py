@@ -10,6 +10,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, BASE)
 from paths import BASE as _DATA_BASE  # noqa: E402
+from paths import clean_env  # noqa: E402
 import version  # noqa: E402
 
 BASE = _DATA_BASE
@@ -58,8 +59,8 @@ def ensure_kernel():
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **kwargs)
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, close_fds=True, env=clean_env(), **kwargs)
     for _ in range(40):
         time.sleep(0.25)
         try:

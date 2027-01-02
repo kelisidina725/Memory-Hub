@@ -12,11 +12,14 @@ Accepted items go through hub.memory_save (auto dedupe). Processed sources are r
 hub.distill_sources with a content digest, so repeated runs only look at new or changed sources.
 Env: MEMORY_HUB_DISTILL_DAYS (default 7; 0 = all history).
 """
+import heapq
 import json
 import os
 import re
 import sys
 import time
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hub  # noqa: E402
@@ -68,6 +71,14 @@ scope："project" 表示只在当前项目成立；"global" 表示对用户在�
 
 MAX_SESSIONS_PER_RUN = 20
 MAX_FILES_PER_RUN = 30
+MAX_WORKERS = 3
+MAX_RETRIES = 2                 # retries per source on retryable model errors
+RETRY_BASE_DELAY = 1.0          # exponential backoff: 1s, 2s, ...
+RETRY_MAX_DELAY = 8.0
+RETRY_AFTER_CAP = 30.0          # honour upstream Retry-After up to this many seconds
+BREAKER_THRESHOLD = 3           # consecutive retryable failures -> stop dispatching
+DEFAULT_BUDGET_S = 900          # wall-clock budget for one distill run (15 min)
+POLL_S = 0.25                   # scheduler tick while waiting / checking the deadline
 
 
 def _bare(s):
@@ -194,12 +205,231 @@ def _model_spec():
         return ""
 
 
+def _known_of(doc):
+    """Known-memory block; prefetched on the main thread, DB is never touched by workers."""
+    if "_known" in doc:
+        return doc["_known"]
+    return _known_block(doc.get("project"))
+
+
+def _distill_session(doc):
+    """One model call for a conversation; runs in a worker thread and touches no DB."""
+    prompt = build_session_prompt(doc, _known_of(doc))
+    reply = llm.chat(prompt, system=SYSTEM, timeout=180, max_tokens=2048)
+    return parse_items(reply, need_quote=True, user_text=doc["user_text"], max_items=5)
+
+
+def _distill_file(doc):
+    """One model call for a memory file; runs in a worker thread and touches no DB."""
+    prompt = build_file_prompt(doc, _known_of(doc))
+    reply = llm.chat(prompt, system=SYSTEM, timeout=180, max_tokens=2048)
+    return parse_items(reply, user_text="", max_items=8)
+
+
+def _budget_from_env():
+    raw = str(os.environ.get("MEMORY_HUB_DISTILL_BUDGET", "")).strip()
+    if not raw:
+        return float(DEFAULT_BUDGET_S)
+    try:
+        v = float(raw)
+    except ValueError:
+        return float(DEFAULT_BUDGET_S)
+    return v if v > 0 else float(DEFAULT_BUDGET_S)
+
+
+_RETRY_TEXT_RE = re.compile(
+    r"HTTP (?:408|425|429|5\d\d)\b|timed out|timeout|temporarily|unreachable|"
+    r"connection (?:reset|refused|aborted)", re.I)
+
+
+def _is_retryable(exc):
+    """True for rate limits, 5xx, timeouts and connection errors (see llm.ChatError)."""
+    flag = getattr(exc, "retryable", None)
+    if flag is not None:
+        return bool(flag)
+    return bool(_RETRY_TEXT_RE.search(str(exc)))
+
+
+def _retry_delay(attempt, retry_after=None):
+    """Delay before the next attempt; honours upstream Retry-After when given."""
+    if retry_after is not None:
+        try:
+            ra = float(retry_after)
+        except (TypeError, ValueError):
+            ra = 0.0
+        if ra > 0:
+            return min(max(ra, RETRY_BASE_DELAY), RETRY_AFTER_CAP)
+    return min(RETRY_BASE_DELAY * (2 ** attempt), RETRY_MAX_DELAY)
+
+
+class _RunState:
+    """Per-run scheduler state: concurrency degrade, breaker and total time budget."""
+
+    def __init__(self, budget_s):
+        self.budget_s = float(budget_s)
+        self.deadline = time.monotonic() + self.budget_s
+        self.workers = MAX_WORKERS
+        self.degraded = False
+        self.fail_streak = 0
+        self.tripped = False
+        self.stop_reason = ""      # "" | "breaker" | "budget"
+        self.deferred = 0          # sources left untouched for the next run
+
+    def out_of_time(self):
+        return time.monotonic() >= self.deadline
+
+    def note_upstream_error(self, label, msg):
+        """First retryable error: drop from parallel to one request at a time."""
+        if not self.degraded:
+            self.degraded = True
+            self.workers = 1
+            print(f"degrade: concurrency -> 1 after {label}: {msg[:120]}", flush=True)
+
+    def note_final_failure(self, label, msg):
+        """A source ran out of retries: three such sources in a row open the breaker."""
+        self.fail_streak += 1
+        if self.fail_streak >= BREAKER_THRESHOLD and not self.tripped:
+            self.tripped = True
+            if not self.stop_reason:
+                self.stop_reason = "breaker"
+            print(f"breaker: tripped after {self.fail_streak} consecutive failed sources", flush=True)
+
+    def note_success(self):
+        self.fail_streak = 0
+
+
+def _label(doc, kind):
+    return f"session {doc['key']}" if kind == "session" else f"file {doc['key']}"
+
+
+def _record_source(doc, kind, added, dups, error):
+    if kind == "session":
+        hub.record_distill_source(doc["key"], kind="session", agent=doc["agent"], ref=doc["ref"],
+                                  project=doc.get("project") or "", digest=doc["digest"],
+                                  added=added, duplicates=dups, error=error)
+    else:
+        hub.record_distill_source(doc["key"], kind="file", agent=doc["agent"], ref=doc["ref"][:300],
+                                  project=doc.get("project") or "", digest=doc["digest"],
+                                  added=added, duplicates=dups, error=error)
+
+
+def _run_phase(pool, docs, kind, state, stats, errors):
+    """Distill one batch with bounded concurrency, per-source retry, degrade and breaker.
+
+    Only this (main) thread writes to the DB; worker threads only call the model.
+    """
+    fn = _distill_session if kind == "session" else _distill_file
+    known_cache = {}
+    for doc in docs:
+        proj = doc.get("project") or ""
+        if proj not in known_cache:
+            known_cache[proj] = _known_block(proj)
+        doc["_known"] = known_cache[proj]
+    pending = deque((doc, 0) for doc in docs)   # not attempted yet
+    ready_retries = deque()                     # failed once, backoff elapsed, retry first
+    delayed = []                                # heap of (ready_at, seq, doc, attempts)
+    inflight = {}                               # future -> (doc, attempts)
+    seq = 0
+
+    def _apply_success(doc, items):
+        try:
+            if kind == "session":
+                added, dups = _apply_items(items, doc.get("project") or None, doc["agent"], doc["ref"],
+                                           f"{doc['agent']} 会话 {doc['ref'][:8]}")
+            else:
+                added, dups = _apply_items(items, doc.get("project") or None, doc["agent"], doc["key"][:80],
+                                           f"{doc.get('title') or doc['key']}")
+            _record_source(doc, kind, added, dups, "")
+            stats["distilled_sessions" if kind == "session" else "distilled_files"] += 1
+            stats["distilled_added"] += added
+            stats["distilled_duplicates"] += dups
+            label = _label(doc, kind)
+            print(f"{label}: items={len(items)} added={added} duplicates={dups}", flush=True)
+        except Exception as e:
+            msg = str(e)[:280]
+            errors.append(f"{_label(doc, kind)}: {msg}")
+            stats["distilled_errors"] += 1
+            try:
+                _record_source(doc, kind, 0, 0, msg)
+            except Exception:
+                pass
+
+    while pending or delayed or ready_retries or inflight:
+        now = time.monotonic()
+        if not state.stop_reason and state.out_of_time() and (pending or delayed or ready_retries):
+            state.stop_reason = "budget"
+            print(f"budget: {state.budget_s:g}s exceeded, no new sources will be scheduled", flush=True)
+        if state.stop_reason:
+            state.deferred += len(pending) + len(delayed) + len(ready_retries)
+            pending.clear()
+            delayed.clear()
+            ready_retries.clear()
+        else:
+            while delayed and delayed[0][0] <= now:
+                _, _, doc, att = heapq.heappop(delayed)
+                ready_retries.append((doc, att))
+        while not state.stop_reason and len(inflight) < state.workers:
+            if ready_retries:
+                doc, att = ready_retries.popleft()
+            elif pending and not (state.degraded and delayed):
+                # while retries are cooling down in serial mode, hold fresh sources back
+                doc, att = pending.popleft()
+            else:
+                break
+            inflight[pool.submit(fn, doc)] = (doc, att)
+        if not inflight:
+            if delayed and not state.stop_reason:
+                time.sleep(min(max(0.0, delayed[0][0] - time.monotonic()), POLL_S))
+                continue
+            if not pending and not ready_retries and not state.stop_reason:
+                break
+            continue
+        done, _ = wait(list(inflight.keys()), timeout=POLL_S, return_when=FIRST_COMPLETED)
+        for fut in done:
+            doc, att = inflight.pop(fut)
+            label = _label(doc, kind)
+            try:
+                items = fut.result()
+            except Exception as e:
+                msg = str(e)[:280]
+                retryable = _is_retryable(e)
+                if retryable:
+                    stopped_before = bool(state.stop_reason)
+                    if not stopped_before:
+                        state.note_upstream_error(label, msg)
+                    if att < MAX_RETRIES:
+                        if state.stop_reason:
+                            # stopped (breaker/budget) before retries ran out: leave for the next run
+                            state.deferred += 1
+                            errors.append(f"{label}: {msg} (deferred)")
+                            continue
+                        delay = _retry_delay(att, getattr(e, "retry_after", None))
+                        seq += 1
+                        heapq.heappush(delayed, (time.monotonic() + delay, seq, doc, att + 1))
+                        print(f"retry {label} in {delay:.1f}s (attempt {att + 2}/{MAX_RETRIES + 1}): "
+                              f"{msg[:120]}", flush=True)
+                        continue
+                    if not stopped_before:
+                        state.note_final_failure(label, msg)
+                errors.append(f"{label}: {msg}")
+                stats["distilled_errors"] += 1
+                try:
+                    _record_source(doc, kind, 0, 0, msg)
+                except Exception:
+                    pass
+            else:
+                state.note_success()
+                _apply_success(doc, items)
+
+
 def main():
     hub.init_db()
     days = _days_from_env()
+    state = _RunState(_budget_from_env())
     stats = {"distilled_sessions": 0, "distilled_files": 0, "distilled_added": 0,
-             "distilled_duplicates": 0, "distilled_skipped": 0, "distilled_errors": 0}
-    errors, ok_sources = [], 0
+             "distilled_duplicates": 0, "distilled_skipped": 0, "distilled_errors": 0,
+             "distilled_deferred": 0}
+    errors = []
     existing = hub.distill_sources()
     model_printed = False
 
@@ -221,78 +451,46 @@ def main():
             stats["distilled_skipped"] += 1
             continue
         todo.append(d)
-    for doc in todo[:MAX_SESSIONS_PER_RUN]:
-        try:
-            _print_model()
-            prompt = build_session_prompt(doc, _known_block(doc.get("project")))
-            reply = llm.chat(prompt, system=SYSTEM, timeout=180, max_tokens=2048)
-            items = parse_items(reply, need_quote=True, user_text=doc["user_text"], max_items=5)
-            added, dups = _apply_items(items, doc.get("project") or None, doc["agent"], doc["ref"],
-                                       f"{doc['agent']} 会话 {doc['ref'][:8]}")
-            hub.record_distill_source(doc["key"], kind="session", agent=doc["agent"], ref=doc["ref"],
-                                      project=doc.get("project") or "", digest=doc["digest"],
-                                      added=added, duplicates=dups, error="")
-            stats["distilled_sessions"] += 1
-            stats["distilled_added"] += added
-            stats["distilled_duplicates"] += dups
-            ok_sources += 1
-            print(f"session {doc['key']}: items={len(items)} added={added} duplicates={dups}")
-        except Exception as e:
-            msg = str(e)[:280]
-            errors.append(f"session {doc['key']}: {msg}")
-            stats["distilled_errors"] += 1
-            try:
-                hub.record_distill_source(doc["key"], kind="session", agent=doc["agent"], ref=doc["ref"],
-                                          project=doc.get("project") or "", digest=doc["digest"],
-                                          added=0, duplicates=0, error=msg)
-            except Exception:
-                pass
+    session_batch = todo[:MAX_SESSIONS_PER_RUN]
+    if session_batch:
+        _print_model()
 
-    # ---- 2) existing memory files --------------------------------------------------
-    try:
-        file_docs = src.collect_memory_sources()
-    except Exception as e:
-        file_docs = []
-        errors.append(f"memory files scan: {e}")
-    todo = []
-    for d in file_docs:
-        if _already_done(existing.get(d["key"]), d["digest"]):
-            stats["distilled_skipped"] += 1
-            continue
-        todo.append(d)
-    for doc in todo[:MAX_FILES_PER_RUN]:
-        try:
-            _print_model()
-            prompt = build_file_prompt(doc, _known_block(doc.get("project")))
-            reply = llm.chat(prompt, system=SYSTEM, timeout=180, max_tokens=2048)
-            items = parse_items(reply, user_text="", max_items=8)
-            added, dups = _apply_items(items, doc.get("project") or None, doc["agent"], doc["key"][:80],
-                                       f"{doc.get('title') or doc['key']}")
-            hub.record_distill_source(doc["key"], kind="file", agent=doc["agent"], ref=doc["ref"][:300],
-                                      project=doc.get("project") or "", digest=doc["digest"],
-                                      added=added, duplicates=dups, error="")
-            stats["distilled_files"] += 1
-            stats["distilled_added"] += added
-            stats["distilled_duplicates"] += dups
-            ok_sources += 1
-            print(f"file {doc['key']}: items={len(items)} added={added} duplicates={dups}")
-        except Exception as e:
-            msg = str(e)[:280]
-            errors.append(f"file {doc['key']}: {msg}")
-            stats["distilled_errors"] += 1
-            try:
-                hub.record_distill_source(doc["key"], kind="file", agent=doc["agent"], ref=doc["ref"][:300],
-                                          project=doc.get("project") or "", digest=doc["digest"],
-                                          added=0, duplicates=0, error=msg)
-            except Exception:
-                pass
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+        if session_batch:
+            _run_phase(pool, session_batch, "session", state, stats, errors)
 
+        # ---- 2) existing memory files ----------------------------------------------
+        if not state.stop_reason:
+            try:
+                file_docs = src.collect_memory_sources()
+            except Exception as e:
+                file_docs = []
+                errors.append(f"memory files scan: {e}")
+            todo = []
+            for d in file_docs:
+                if _already_done(existing.get(d["key"]), d["digest"]):
+                    stats["distilled_skipped"] += 1
+                    continue
+                todo.append(d)
+            file_batch = todo[:MAX_FILES_PER_RUN]
+            if file_batch:
+                _print_model()
+                _run_phase(pool, file_batch, "file", state, stats, errors)
+
+    stats["distilled_deferred"] = state.deferred
     _print_model()
     print("stats:", json.dumps(stats, ensure_ascii=False))
+    if state.stop_reason:
+        why = ("breaker tripped after repeated upstream errors" if state.stop_reason == "breaker"
+               else f"time budget ({state.budget_s:g}s) exceeded")
+        print(f"distill stopped early: {why}; {state.deferred} source(s) deferred to the next run",
+              file=sys.stderr)
     if errors:
         print(f"distill errors ({len(errors)}): " + " | ".join(errors[:5]), file=sys.stderr)
-        if ok_sources == 0 and any(e.startswith("session ") or e.startswith("file ") for e in errors):
-            sys.exit(1)
+    succeeded = stats["distilled_sessions"] + stats["distilled_files"]
+    source_errors = any(e.startswith("session ") or e.startswith("file ") for e in errors)
+    if state.stop_reason or (succeeded == 0 and source_errors):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

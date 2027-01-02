@@ -44,3 +44,18 @@ def config_home():
     """Config root honouring XDG_CONFIG_HOME, else ~/.config."""
     return env_path("XDG_CONFIG_HOME", default=os.path.join(os.path.expanduser("~"), ".config"))
 
+
+def clean_env(base=None):
+    """Environment for launching our own exe (kernel / job / update restart).
+
+    PyInstaller onefile exports _PYI_* markers so a nested launch would reuse the parent's
+    _MEI temp dir; the child then locks files the parent tries to delete on exit, which
+    leaves a "Failed to remove temporary directory" box and stale _MEI folders.
+    """
+    env = dict(os.environ if base is None else base)
+    for k in list(env):
+        if k.startswith("_PYI_") or k in ("_MEIPASS", "_MEIPASS2", "PYINSTALLER_RESET_ENVIRONMENT"):
+            env.pop(k, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+

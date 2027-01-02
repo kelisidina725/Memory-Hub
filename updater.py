@@ -563,7 +563,8 @@ def apply():
             subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden",
                               "-ExecutionPolicy", "Bypass", "-File", ps1],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags)
+                             stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
+                             env=paths.clean_env())
         else:
             raise RuntimeError("自动更新目前仅支持 Windows")
         threading.Timer(2.0, lambda: os._exit(0)).start()

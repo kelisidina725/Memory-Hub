@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -40,6 +41,50 @@ _CUSTOM_LOCK = threading.Lock()
 _CAT_CACHE = {"key": None, "data": None}
 _CUSTOM_CACHE = {"key": None, "data": None}
 _FAIL_UNTIL = 0.0
+
+# HTTP statuses that are worth retrying (rate limits, gateway/upstream hiccups, timeouts).
+_RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529}
+
+
+class ChatError(RuntimeError):
+    """Chat-call failure carrying status / retry hints for caller-side backoff and breakers."""
+
+    def __init__(self, message, status=None, retry_after=None, retryable=None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+        if retryable is None:
+            retryable = (status in _RETRYABLE_STATUS) if status is not None else False
+        self.retryable = bool(retryable)
+
+
+def _retry_after_of(e):
+    """Parse a Retry-After header (seconds or HTTP date) into a delay in seconds."""
+    try:
+        raw = str((e.headers or {}).get("Retry-After", "") or "").strip()
+    except Exception:
+        raw = ""
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt is not None:
+            return max(0.0, dt.timestamp() - time.time())
+    except Exception:
+        pass
+    return None
+
+
+def _http_chat_error(prefix, e):
+    try:
+        detail = e.read()[:240].decode("utf-8", "replace")
+    except Exception:
+        detail = ""
+    return ChatError(f"{prefix} HTTP {e.code}: {detail}", status=e.code, retry_after=_retry_after_of(e))
 
 
 def _magpie_providers():
@@ -598,8 +643,7 @@ def _chat_direct(m, messages, max_tokens, timeout):
         data = _post_json(chat_url.rstrip("/") + "/chat/completions", body,
                           {"Content-Type": "application/json", "Authorization": "Bearer " + key}, timeout)
     except HTTPError as e:
-        detail = e.read()[:240].decode("utf-8", "replace")
-        raise RuntimeError(f"{m['spec']} HTTP {e.code}: {detail}") from None
+        raise _http_chat_error(m["spec"], e) from None
     return _choice_text(data)
 
 
@@ -645,14 +689,13 @@ def _chat_custom(m, messages, max_tokens, timeout):
         data = _post_json(url, body, headers, timeout)
         return _choice_text(data)
     except HTTPError as e:
-        detail = e.read()[:240].decode("utf-8", "replace")
-        raise RuntimeError(f"{label} {m['spec']} HTTP {e.code}: {detail}") from None
+        raise _http_chat_error(f"{label} {m['spec']}", e) from None
     except URLError as e:
-        raise RuntimeError(f"custom provider {label} unreachable at {base}: {getattr(e, 'reason', e)}") from None
+        raise ChatError(f"custom provider {label} unreachable at {base}: {getattr(e, 'reason', e)}",
+                        retryable=True) from None
 
 
-def chat(prompt, system="你是记忆整理助手，只输出合法 JSON。", spec=None, timeout=120, max_tokens=4096):
-    """One non-streaming chat completion; returns the reply text."""
+def _chat(prompt, system, spec, timeout, max_tokens):
     m = resolve(current_spec() if spec is None else spec)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
     if m.get("custom"):
@@ -662,10 +705,35 @@ def chat(prompt, system="你是记忆整理助手，只输出合法 JSON。", sp
     try:
         data = _post_json(url, body, {"Content-Type": "application/json"}, timeout)
     except HTTPError as e:
-        detail = e.read()[:240].decode("utf-8", "replace")
-        raise RuntimeError(f"magpie gateway {m['spec']} HTTP {e.code}: {detail}") from None
+        raise _http_chat_error(f"magpie gateway {m['spec']}", e) from None
     except URLError as e:
         if not _is_conn_refused(e):
-            raise RuntimeError(f"magpie gateway unreachable at {_gateway_addr()}: {e}") from None
+            raise ChatError(f"magpie gateway unreachable at {_gateway_addr()}: {e}", retryable=True) from None
         return _chat_direct(m, messages, max_tokens, timeout)
     return _choice_text(data)
+
+
+def chat(prompt, system="你是记忆整理助手，只输出合法 JSON。", spec=None, timeout=120, max_tokens=4096):
+    """One non-streaming chat completion; returns the reply text.
+
+    Failures raise ChatError (a RuntimeError) with .retryable / .status / .retry_after so
+    callers can back off, degrade concurrency or trip a breaker.
+    """
+    try:
+        return _chat(prompt, system, spec, timeout, max_tokens)
+    except ChatError:
+        raise
+    except HTTPError as e:
+        raise _http_chat_error("model", e) from None
+    except URLError as e:
+        raise ChatError(f"model request failed: {getattr(e, 'reason', e)}", retryable=True) from None
+    except TimeoutError as e:
+        raise ChatError(f"model request timed out: {e}", retryable=True) from None
+    except ConnectionError as e:
+        raise ChatError(f"model connection failed: {e}", retryable=True) from None
+    except OSError as e:
+        raise ChatError(f"model request failed: {e}", retryable=True) from None
+    except ValueError as e:
+        raise ChatError(f"model response invalid: {e}", retryable=True) from None
+    except RuntimeError as e:
+        raise ChatError(str(e), retryable=False) from e
