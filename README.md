@@ -19,10 +19,12 @@
 | `memory-hub.exe` | GUI exe（窗口/托盘，单文件约 21MB；由 `build_exe.py` 构建，二进制不入库） |
 | `memory-hub-mcp.exe` | 控制台 exe（MCP stdio，约 10MB；四端 MCP 配置都指向它，二进制不入库） |
 | `paths.py` / `autostart.py` | 路径兼容（源码 / frozen）；开机自启开关（HKCU Run，可随时关） |
-| `build_exe.py` | 重新打包：`python build_exe.py all`（或 `gui` / `mcp`） |
+| `version.py` | 版本号单一来源（`/api/status`、MCP `serverInfo`、更新比较共用） |
+| `updater.py` | 应用内更新：检测 GitHub Releases（API 限流时回退 Atom feed）、镜像优先后台下载 + SHA-256 校验、生成 PowerShell 替换脚本（等进程退出 → 换两个 exe → 删下载包与旧 exe 备份 → 重启）、启动清理与待安装包恢复 |
+| `build_exe.py` | 重新打包：`python build_exe.py all`（或 `gui` / `mcp`）；构建后生成 `dist/SHA256SUMS.txt`（发布资产之一），中间文件与 spec 放 `build/` |
 | `start_kernel.vbs` | 旧版内核启动脚本（自启已改注册表 exe，保留仅兼容） |
 
-数据：`data/hub.db`；导出：`exports/`（交接卡 md、会话摘录）；监听状态：`watcher_state.json`；模型目录快照：`providers.json`（由 magpie 导入，不含 key）；自定义供应商：`custom_providers.json`（含本地填写的 key，仅存本机）；日志：`logs/kernel.log`；配置：`config.json`（port + token + tidy + watch）。以上本机运行数据与私有配置一律不入库（见 `.gitignore`）。
+数据：`data/hub.db`；导出：`exports/`（交接卡 md、会话摘录）；监听状态：`watcher_state.json`；模型目录快照：`providers.json`（由 magpie 导入，不含 key）；自定义供应商：`custom_providers.json`（含本地填写的 key，仅存本机）；日志：`logs/kernel.log`；配置：`config.json`（port + token + tidy + watch + update）；更新暂存：`updates/`（下载完成后保留至重启安装，安装脚本会删除）。以上本机运行数据与私有配置一律不入库（见 `.gitignore`）。
 
 ## MCP 工具
 
@@ -87,11 +89,20 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
   - 记忆库：已移除归类筛选侧栏；记忆条目支持多选删除，`POST /api/panel/items_delete {"ids":[...]}` 会把条目标记为 `deleted`（不再检索/展示）、拒绝相关待确认合并并退休空主题
   - 交接卡：支持多选后批量「标记所选完成」，`POST /api/panel/handoff_status_many {"ids":[...],"status":"done"}`
 
+## 自动更新（无需安装包）
+
+- 更新源：GitHub Releases（`kelisidina725/Memory-Hub`，tag `vX.Y.Z`，资产 `memory-hub.exe`、`memory-hub-mcp.exe`、`SHA256SUMS.txt`）。检测优先 GitHub API（`/releases/latest`），限流或不可用时回退 Release Atom feed + `SHA256SUMS.txt`。下载按镜像优先链逐个尝试（默认 `ghfast.top` → `gh-proxy.com` → `ghproxy.net` → 直连 GitHub），源失败、大小不符或校验不一致会自动换下一个源；每个资产必须通过 SHA-256 校验（优先 API `digest`，其次 `SHA256SUMS.txt`）。
+- 流程：内核启动约 60 秒后自动检测一次，之后每 15 分钟检查是否已到 24 小时周期；发现新版在后台线程下载到 `updates/vX.Y.Z/`（写入进度、不影响前台），完成后写 `manifest.json` 并进入 `ready`；面板弹窗提醒（稍后 / 立即重启更新），窗口隐藏时由托盘气泡提醒。点「立即重启更新」后内核生成 `%TEMP%\memory-hub-update-*.ps1` 并退出，脚本等待进程退出、结束残留的 `memory-hub` / `memory-hub-mcp`、替换两个 exe、**删除下载的更新包与 `.old` 旧 exe 备份**，再启动新版 `memory-hub.exe`；替换失败自动用 `.old` 回滚并保留更新包。内核下一次启动会清理残留 `.old`、过期暂存目录，并恢复尚未安装的 `ready` 包。
+- 配置：`config.json` 的 `update`（`auto` 默认 true；`last_check`；`mirrors` 自定义镜像前缀列表，支持 `{url}` 占位）。源码运行（未打包）时只检测与提示，不执行替换。
+- 接口：`GET /api/update/state`、`POST /api/update/check`、`POST /api/update/download`、`POST /api/update/apply`、`POST /api/settings/update {"auto":bool,"mirrors":[...]}`；`GET /api/settings` 增加 `update`。
+- 面板：设置页「软件更新」卡片显示当前版本、自动检测开关、状态/下载进度（百分比、已下载/总量、速度、当前镜像、文件名）、「检查更新 / 重试下载 / 立即重启更新」；下载完成弹窗展示更新说明并支持「稍后 / 立即重启更新」（同一版本只弹一次）。
+- 发版步骤：修改 `version.py` 的 `VERSION` → `python build_exe.py all` → 覆盖根目录 exe → `gh release create vX.Y.Z dist/memory-hub.exe dist/memory-hub-mcp.exe dist/SHA256SUMS.txt --title vX.Y.Z --notes "更新说明"`（Release 正文即面板展示的更新说明）。
+
 ## exe 构建
 
 ```bash
 cd <项目目录>
-python build_exe.py all        # dist\memory-hub.exe + dist\memory-hub-mcp.exe
+python build_exe.py all        # dist\memory-hub.exe + dist\memory-hub-mcp.exe + dist\SHA256SUMS.txt
 copy dist\memory-hub.exe . & copy dist\memory-hub-mcp.exe .
 ```
 
@@ -117,8 +128,9 @@ copy dist\memory-hub.exe . & copy dist\memory-hub-mcp.exe .
 - 确认/拒绝合并 → `POST /api/panel/resolve`
 - 会话监听：`立即扫描` → `POST /api/sessions/scan`；`导出交接卡` → `POST /api/sessions/export`；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）；删除所选会话 → `POST /api/sessions/delete`
 - 交接卡列表每条带「复制接续包 / 导出 md」，自动卡带「自动 · 会话id前8位」标记；列表左上方可勾选多张后「标记所选完成」
+- 设置页「软件更新」：检查更新 / 后台下载进度 / 立即重启更新；下载完成弹窗提醒（稍后或立即重启）
 
-新增只读/操作接口：`GET /api/panel/agents`、`GET /api/panel/list?kind=items`、`POST /api/panel/items_delete`、`POST /api/panel/handoff_status_many`、`POST /api/sessions/delete`；`/api/status` 增加 `started_at`、`uptime_sec`、`ai_tidy`。
+新增只读/操作接口：`GET /api/panel/agents`、`GET /api/panel/list?kind=items`、`POST /api/panel/items_delete`、`POST /api/panel/handoff_status_many`、`POST /api/sessions/delete`、`GET /api/update/state`、`POST /api/update/check`、`POST /api/update/download`、`POST /api/update/apply`、`POST /api/settings/update`；`/api/status` 增加 `version`（来自 `version.py`）、`started_at`、`uptime_sec`、`ai_tidy`。
 
 ## 整理策略
 
