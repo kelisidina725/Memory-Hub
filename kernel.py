@@ -248,17 +248,27 @@ def _run_ai_pipeline(model, trigger="panel-ai"):
         AI_STATE["steps"] = list(steps)
         try:
             kw = {}
+            job_out = os.path.join(LOG_DIR, f"job-{os.getpid()}-{script}.out")
+            env["MEMORY_HUB_JOB_OUT"] = job_out
             if getattr(sys, "frozen", False):
-                # jobs print to stdout, so run them through the console-subsystem exe, hidden
-                mcp_exe = os.path.join(BASE, "memory-hub-mcp.exe")
-                exe = mcp_exe if os.path.exists(mcp_exe) else sys.executable
-                cmd = [exe, "--job", script]
+                # windowed single exe has no stdout pipe; --job writes to MEMORY_HUB_JOB_OUT
+                cmd = [sys.executable, "--job", script]
                 if os.name == "nt":
                     kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
             else:
                 cmd = [sys.executable, os.path.join(BASE, script)]
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=BASE, env=env, **kw)
-            out += r.stdout
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=BASE, env=env, **kw)
+                out += r.stdout
+                if os.path.exists(job_out):
+                    with open(job_out, encoding="utf-8", errors="replace") as f:
+                        out += f.read()
+            finally:
+                if os.path.exists(job_out):
+                    try:
+                        os.remove(job_out)
+                    except OSError:
+                        pass
             if r.returncode != 0:
                 ok = False
                 err = (r.stderr or r.stdout or "").strip()[-400:]

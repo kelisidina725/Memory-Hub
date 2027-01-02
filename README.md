@@ -16,12 +16,11 @@
 | `llm.py` | 模型目录：从 magpie 导入供应商与可用模型到 `providers.json` 快照，另支持面板手动添加自定义供应商（`custom_providers.json`，含协议/Base URL/Key/模型，可向上游 `/models` 拉取模型）；magpie 供应商经 magpie 本地网关 `/v1/chat/completions` 调用（网关不可用时对带 `chat` 地址的供应商回退直连），自定义供应商直连自身端点（`chat` 或 `anthropic`）；空=自动（deepseek 下第一个模型，其次首个可用供应商） |
 | `watcher.py` | 五端来源会话监听：WorkBuddy（`~/.workbuddy/projects/**/*.jsonl`）、OpenCode（`~/.local/share/opencode/opencode.db` 只读）、Claude 本地会话（`~/.claude/projects/**/*.jsonl`）、夸克 Agent（`~/AppData/Local/Quark/User Data/quark-agent/*/projects/*/sessions/*/thread-events.jsonl`）、豆包 Agent（`~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl`）；全部只读扫描、默认不自动导出，中断/疑似中断会话在面板手动导出交接卡（返回导出文件路径），另支持历史会话导出、生成接续包、AI 完善 |
 | `app.py` | 统一入口：默认=原生窗口+托盘；`--tray` 静默默认；`--kernel` 内核；`--mcp` MCP 薄壳；`--job <script>` 跑整理脚本 |
-| `memory-hub.exe` | GUI exe（窗口/托盘，单文件约 21MB；由 `build_exe.py` 构建，二进制不入库） |
-| `memory-hub-mcp.exe` | 控制台 exe（MCP stdio，约 10MB；五端 MCP 配置都指向它，二进制不入库） |
+| `memory-hub.exe` | 统一 exe（窗口/托盘/内核/MCP stdio，按启动参数区分；五端 MCP 配置都指向 `memory-hub.exe --mcp`，二进制不入库） |
 | `paths.py` / `autostart.py` | 路径兼容（源码 / frozen）；开机自启开关（HKCU Run，可随时关） |
 | `version.py` | 版本号单一来源（`/api/status`、MCP `serverInfo`、更新比较共用） |
-| `updater.py` | 应用内更新：检测 GitHub Releases（API 限流时回退 Atom feed）、镜像优先后台下载 + SHA-256 校验、生成 PowerShell 替换脚本（等进程退出 → 换两个 exe → 删下载包与旧 exe 备份 → 重启）、启动清理与待安装包恢复 |
-| `build_exe.py` | 重新打包：`python build_exe.py all`（或 `gui` / `mcp`）；构建后生成 `dist/SHA256SUMS.txt`（发布资产之一），中间文件与 spec 放 `build/` |
+| `updater.py` | 应用内更新：检测 GitHub Releases（API 限流时回退 Atom feed）、镜像优先后台下载 + SHA-256 校验、生成 PowerShell 替换脚本（等进程退出 → 替换 exe → 删下载包与旧 exe 备份 → 重启）、启动清理与待安装包恢复 |
+| `build_exe.py` | 重新打包：`python build_exe.py`；构建后生成 `dist/SHA256SUMS.txt`（发布资产之一），中间文件与 spec 放 `build/` |
 | `start_kernel.vbs` | 旧版内核启动脚本（自启已改注册表 exe，保留仅兼容） |
 
 数据：`data/hub.db`；导出：`exports/`（交接卡 md、会话摘录）；监听状态：`watcher_state.json`；模型目录快照：`providers.json`（由 magpie 导入，不含 key）；自定义供应商：`custom_providers.json`（含本地填写的 key，仅存本机）；日志：`logs/kernel.log`；配置：`config.json`（port + token + tidy + watch + update）；更新暂存：`updates/`（下载完成后保留至重启安装，安装脚本会删除）。以上本机运行数据与私有配置一律不入库（见 `.gitignore`）。
@@ -40,8 +39,8 @@
 - WorkBuddy：MCP 写在 `~\.workbuddy\mcp.json`；指令以托管块写在 `app-config.json` 的 `personalization.customPrompt`
 - OpenCode：MCP 写在 `~\.config\opencode\opencode.json`；指令以托管块追加在 `~\.config\opencode\AGENTS.md`
 - Claude Desktop：MCP 写在 `~\AppData\Roaming\Claude\claude_desktop_config.json`；指令无文件入口，经 MCP initialize 的 `instructions` 下发
-- 夸克 Agent：MCP 写在 `~\AppData\Local\Quark\User Data\quark-agent\<account>\mcp.json` 与镜像 `~\.quark-agent\mcp.json`（`{"mcpServers":{"memory-hub":{"command":"...","args":[],"env":{"MEMORY_HUB_AGENT":"quark"}}}}`）；指令经 MCP initialize 的 `instructions` 下发，重启夸克后生效
-- DeepSeek Harness（dsh）：MCP 以 `- insert:`（`id: mcp-memory-hub`，`@deepseek-ai/dsh-mcp-client`，`serverName: memory-hub`，`transport: stdio`）写在 `$DSH_HOME/profiles/desktop/cordis.patch.yml` 与镜像 `$DSH_HOME/profiles/web/cordis.patch.yml`（默认 `~\.dsh\profiles\...`），env 含 `MEMORY_HUB_AGENT=dsh`；指令经 MCP initialize 下发，重启 dsh 后生效
+- 夸克 Agent：MCP 写在 `~\AppData\Local\Quark\User Data\quark-agent\<account>\mcp.json` 与镜像 `~\.quark-agent\mcp.json`（`{"mcpServers":{"memory-hub":{"command":"...memory-hub.exe","args":["--mcp"],"env":{"MEMORY_HUB_AGENT":"quark"}}}}`）；指令经 MCP initialize 的 `instructions` 下发，重启夸克后生效
+- DeepSeek Harness（dsh）：MCP 以 `- insert:`（`id: mcp-memory-hub`，`@deepseek-ai/dsh-mcp-client`，`serverName: memory-hub`，`transport: stdio`，`command: "...memory-hub.exe"`，`args: ["--mcp"]`）写在 `$DSH_HOME/profiles/desktop/cordis.patch.yml` 与镜像 `$DSH_HOME/profiles/web/cordis.patch.yml`（默认 `~\.dsh\profiles\...`），env 含 `MEMORY_HUB_AGENT=dsh`；指令经 MCP initialize 下发，重启 dsh 后生效
 
 另外 `~\.workbuddy\skills\memory-hub\SKILL.md` 仍保留（WorkBuddy 关键词触发用，不属于托管块）。
 
@@ -56,7 +55,7 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 ```
 
 - 托管标记：`<!-- memory-hub:begin · 由 memory-hub 托管，sync 会覆盖 -->` … `<!-- memory-hub:end -->`；只替换自己那段，其它内容（含 magpie 的托管块）不动
-- `agents.json`：每端的 `detect` / `mcp`（`mcpServers`、`opencode`、`quark-mcp` 或 `dsh-patch` 四种写法，`mirror_paths` 可同步多个配置文件）/ `instructions`（`markdown-block`、`customPrompt`、`none`）/ `enabled`；身份 `MEMORY_HUB_AGENT` 自动写入每端 MCP 条目的 env
+- `agents.json`：顶层 `mcp_exe`（默认同目录 `memory-hub.exe`，旧 `memory-hub-mcp.exe` 自动迁移）；每端的 `detect` / `mcp`（`mcpServers`、`opencode`、`quark-mcp` 或 `dsh-patch` 四种写法，`mirror_paths` 可同步多个配置文件，exe 模式统一带 `args: ["--mcp"]`，OpenCode 写在 `command` 数组里）/ `instructions`（`markdown-block`、`customPrompt`、`none`）/ `enabled`；身份 `MEMORY_HUB_AGENT` 自动写入每端 MCP 条目的 env
 - 路径覆盖（多机 / 非标准安装）：`agents.json` 中的路径字段支持 `~`、`$VAR` / `${VAR}`、`%VAR%` 模板，读取时展开；默认路径可用环境变量覆盖：`WORKBUDDY_HOME`、`OPENCODE_CONFIG_DIR` / `OPENCODE_CONFIG`、`CLAUDE_DESKTOP_CONFIG`、`QUARK_AGENT_HOME`、`DSH_HOME`、`XDG_CONFIG_HOME`、`APPDATA`、`LOCALAPPDATA`、`MAGPIE_HOME`；会话监听另支持 `WORKBUDDY_PROJECTS_DIR`、`OPENCODE_DB`、`CLAUDE_PROJECTS_DIR`、`DOUBAO_SESSIONS_DIR`。`python` 默认取当前解释器，可在 `agents.json` 中覆盖
 - `mcp_stdio.py`：未设 `MEMORY_HUB_AGENT` 时用 MCP initialize 的 `clientInfo.name` 兜底作 Agent 身份（小写、空格转连字符）
 - 面板：「Agent 接入」区一键「同步五端」与状态表；接口 `GET /api/panel/agents_config`、`POST /api/panel/agents_sync`（`{"action":"sync"|"remove","agent":"可选"}`）
@@ -67,13 +66,13 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 - 启动面板：双击 `memory-hub.exe`（原生窗口，pywebview 加载内嵌面板；数据/配置/日志仍在同目录）
 - 关窗口：隐藏到系统托盘（托盘菜单：显示面板 / 开机自启开关 / 退出）
 - 面板地址：http://127.0.0.1:47811/ （浏览器也能开）
-- 内核：`memory-hub-mcp.exe --kernel`（由 exe 自动拉起）；MCP 调用未连上内核时会自动拉起
+- 内核：`memory-hub.exe --kernel`（由 exe 自动拉起）；MCP 调用未连上内核时会自动拉起
 - 开机自启：面板「设置」区开关，或托盘菜单；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\memory-hub`（旧 Startup vbs 已移除）
 - 定时 AI 记忆整理：面板「设置」区（默认关闭）。开关 + 每几小时 + 供应商/模型下拉 + 「立刻整理」按钮 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `every_hours` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定间隔且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，冷却后重试。「立刻整理」与首页「AI 记忆整理」走同一后台流水线（`POST /api/panel/ai_tidy`）
 - 供应商与模型：点「从 magpie 导入」→ `POST /api/settings/models_import` 读取 `~/.config/magpie/providers.json`（未 `off` 且有 key 的供应商）+ magpie 网关 `GET /v1/models`（各供应商实际可用模型与显示名），写入 `memory-hub/providers.json` 快照（只含 id/名称/端点/模型列表，不复制 API key）；面板按供应商→模型两级联动选择，保存值为 `provider/model`，留空=自动
 - 模型调用：优先走 magpie 本地网关 `http://<gateway.json addr>/v1/chat/completions`（OpenAI 兼容，`model` 传完整 `provider/model`，可覆盖只支持 Anthropic `/v1/messages` 的供应商，并沿用 magpie 的路由与限流）；网关连接失败且供应商带 `chat` 地址时回退直连（key 实时取自 magpie `providers.json`）。若网关未启动，Anthropic-only 供应商会明确报错
 - 自定义供应商：面板「设置」区展开「自定义供应商（手动填写 + 拉取模型）」，填写名称、协议（OpenAI 兼容 = `{Base URL}/chat/completions`；Anthropic = `{Base URL}/v1/messages`）、Base URL、API Key（可留空，本地服务用）后点「拉取模型」：沿用 magpie 逻辑请求上游模型列表（OpenAI 兼容试 `Bearer`、`/models` 与 `/v1/models`；Anthropic 试 `x-api-key` + `anthropic-version` 及 `Bearer`），结果填入模型列表文本框可删减，再「保存供应商」。保存后立即出现在供应商/模型下拉里（标「自定义」），模型调用直连该供应商、不经过 magpie；列表支持编辑（Key 留空保持不变）与删除（删除后若当前所选模型失效会自动回退为「自动」）。自定义配置独立于 magpie 导入快照，重新导入 magpie 不会覆盖
-- 四端 MCP 配置已指向 `memory-hub-mcp.exe`（不再依赖 WorkBuddy 的 python 路径）
+- 五端 MCP 配置已指向 `memory-hub.exe --mcp`（不再依赖 WorkBuddy 的 python 路径）
 - 查状态：`GET /api/status`（带 `x-hub-token` 头）；设置：`GET /api/settings`（`tidy.providers` 为供应商及模型树，`tidy.catalog` 为导入信息，`tidy.custom` 为自定义供应商列表，key 仅返回掩码）、`POST /api/settings/autostart {"enabled":true|false}`、`POST /api/settings/tidy {"on":true|false,"hour":0-23,"model":"provider/model"|""}`、`POST /api/settings/models_import {}`（重新导入 magpie 供应商与模型）
 - 自定义供应商接口：`POST /api/settings/providers/fetch_models {"api":"chat"|"anthropic","base_url":"...","key":"...","id":"可选，编辑时复用已存 key"}` 返回 `{"models":[...],"endpoint":"..."}`；`POST /api/settings/providers/save {"id":"编辑时传","name":"...","api":"chat"|"anthropic","base_url":"...","key":"...","models":["m1"]|"每行一个"}`；`POST /api/settings/providers/delete {"id":"..."}`
 - 会话监听（五端来源，其中四端另有 MCP 接入）：面板「设置」区开关（默认开）+ 「允许额度类中断自动出交接卡」（默认关，不自动导出）；配置存在 `config.json` 的 `watch`（`on` / `auto_handoff` 默认 false / `interval` 默认 30 秒）。内核后台线程轮询五类来源：
@@ -93,22 +92,22 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 
 ## 自动更新（无需安装包）
 
-- 更新源：GitHub Releases（`kelisidina725/Memory-Hub`，tag `vX.Y.Z`，资产 `memory-hub.exe`、`memory-hub-mcp.exe`、`SHA256SUMS.txt`）。检测优先 GitHub API（`/releases/latest`），限流或不可用时回退 Release Atom feed + `SHA256SUMS.txt`。下载按镜像优先链逐个尝试（默认 `ghfast.top` → `gh-proxy.com` → `ghproxy.net` → 直连 GitHub），源失败、大小不符或校验不一致会自动换下一个源；每个资产必须通过 SHA-256 校验（优先 API `digest`，其次 `SHA256SUMS.txt`）。
-- 流程：内核启动约 60 秒后自动检测一次，之后每 15 分钟检查是否已到 24 小时周期；发现新版在后台线程下载到 `updates/vX.Y.Z/`（写入进度、不影响前台），完成后写 `manifest.json` 并进入 `ready`；面板弹窗提醒（稍后 / 立即重启更新），窗口隐藏时由托盘气泡提醒。点「立即重启更新」后内核生成 `%TEMP%\memory-hub-update-*.ps1` 并退出，脚本等待进程退出、结束残留的 `memory-hub` / `memory-hub-mcp`、替换两个 exe、**删除下载的更新包与 `.old` 旧 exe 备份**，再启动新版 `memory-hub.exe`；替换失败自动用 `.old` 回滚并保留更新包。内核下一次启动会清理残留 `.old`、过期暂存目录，并恢复尚未安装的 `ready` 包。
+- 更新源：GitHub Releases（`kelisidina725/Memory-Hub`，tag `vX.Y.Z`，资产 `memory-hub.exe`、`SHA256SUMS.txt`）。检测优先 GitHub API（`/releases/latest`），限流或不可用时回退 Release Atom feed + `SHA256SUMS.txt`。下载按镜像优先链逐个尝试（默认 `ghfast.top` → `gh-proxy.com` → `ghproxy.net` → 直连 GitHub），源失败、大小不符或校验不一致会自动换下一个源；每个资产必须通过 SHA-256 校验（优先 API `digest`，其次 `SHA256SUMS.txt`）。
+- 流程：内核启动约 60 秒后自动检测一次，之后每 15 分钟检查是否已到 24 小时周期；发现新版在后台线程下载到 `updates/vX.Y.Z/`（写入进度、不影响前台），完成后写 `manifest.json` 并进入 `ready`；面板弹窗提醒（稍后 / 立即重启更新），窗口隐藏时由托盘气泡提醒。点「立即重启更新」后内核生成 `%TEMP%\memory-hub-update-*.ps1` 并退出，脚本等待进程退出、结束残留的 `memory-hub`（含旧版 `memory-hub-mcp`）、替换 exe、**删除下载的更新包与 `.old` 旧 exe 备份**，再启动新版 `memory-hub.exe`；替换失败自动用 `.old` 回滚并保留更新包。内核下一次启动会清理残留 `.old`、过期暂存目录，并恢复尚未安装的 `ready` 包。
 - 配置：`config.json` 的 `update`（`auto` 默认 true；`last_check`；`mirrors` 自定义镜像前缀列表，支持 `{url}` 占位）。源码运行（未打包）时只检测与提示，不执行替换。
 - 接口：`GET /api/update/state`、`POST /api/update/check`、`POST /api/update/download`、`POST /api/update/apply`、`POST /api/settings/update {"auto":bool,"mirrors":[...]}`；`GET /api/settings` 增加 `update`。
 - 面板：设置页「软件更新」卡片显示当前版本、自动检测开关、状态/下载进度（百分比、已下载/总量、速度、当前镜像、文件名）、「检查更新 / 重试下载 / 立即重启更新」；下载完成弹窗展示更新说明并支持「稍后 / 立即重启更新」（同一版本只弹一次）。
-- 发版步骤：修改 `version.py` 的 `VERSION` → `python build_exe.py all` → 覆盖根目录 exe → `gh release create vX.Y.Z dist/memory-hub.exe dist/memory-hub-mcp.exe dist/SHA256SUMS.txt --title vX.Y.Z --notes "更新说明"`（Release 正文即面板展示的更新说明）。
+- 发版步骤：修改 `version.py` 的 `VERSION` → `python build_exe.py` → 覆盖根目录 exe → `gh release create vX.Y.Z dist/memory-hub.exe dist/SHA256SUMS.txt --title vX.Y.Z --notes "更新说明"`（Release 正文即面板展示的更新说明）。
 
 ## exe 构建
 
 ```bash
 cd <项目目录>
-python build_exe.py all        # dist\memory-hub.exe + dist\memory-hub-mcp.exe + dist\SHA256SUMS.txt
-copy dist\memory-hub.exe . & copy dist\memory-hub-mcp.exe .
+python build_exe.py            # dist\memory-hub.exe + dist\SHA256SUMS.txt
+copy dist\memory-hub.exe .
 ```
 
-依赖：`pyinstaller`、`pywebview`（含 pythonnet / clr）、`pystray`、`pillow`（本机已装；WebView2 运行时已在）。`panel.html` 以 `--add-data` 打入两个 exe；数据文件（config.json / data / logs / backups / agents.json）始终在 exe 同目录，升级只需替换 exe。
+依赖：`pyinstaller`、`pywebview`（含 pythonnet / clr）、`pystray`、`pillow`（本机已装；WebView2 运行时已在）。`panel.html` 以 `--add-data` 打入 exe；数据文件（config.json / data / logs / backups / agents.json）始终在 exe 同目录，升级只需替换 exe。`--mcp` 以 `--windowed` 构建，MCP stdio 握手与工具调用正常；`--job` 的输出经 `MEMORY_HUB_JOB_OUT` 文件回传内核（windowed 无 stdout 管道）。
 
 ## 控制面板
 

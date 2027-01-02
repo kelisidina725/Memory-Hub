@@ -17,7 +17,6 @@ import re
 import shutil
 import sqlite3
 import threading
-import time
 
 import paths  # noqa: E402
 import hub  # noqa: E402

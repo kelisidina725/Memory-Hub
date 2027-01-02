@@ -4,7 +4,7 @@ Modes:
   memory-hub.exe                -> tray + native window (control panel)
   memory-hub.exe --tray         -> tray only (autostart); window hidden until opened
   memory-hub.exe --kernel       -> resident HTTP kernel (no window)
-  memory-hub.exe --mcp          -> MCP stdio client (console build: memory-hub-mcp.exe)
+  memory-hub.exe --mcp          -> MCP stdio client
   memory-hub.exe --job <script> -> run ai_tidy.py / ai_merge_topics.py in-process
 """
 import os
@@ -14,6 +14,9 @@ import time
 
 
 def _run_job(script):
+    out_path = os.environ.get("MEMORY_HUB_JOB_OUT")
+    if out_path and sys.stdout is None:
+        sys.stdout = sys.stderr = open(out_path, "w", encoding="utf-8")
     name = os.path.basename(script)
     if name == "ai_tidy.py":
         import ai_tidy
@@ -141,7 +144,6 @@ def _gui(start_hidden):
 
 def main():
     argv = sys.argv[1:]
-    exe_name = os.path.basename(sys.executable).lower()
     if "--kernel" in argv:
         import kernel
         kernel.main()
@@ -150,7 +152,7 @@ def main():
         i = argv.index("--job")
         _run_job(argv[i + 1] if i + 1 < len(argv) else "")
         return
-    if "--mcp" in argv or "memory-hub-mcp" in exe_name:
+    if "--mcp" in argv:
         import mcp_stdio
         mcp_stdio.main()
         return
