@@ -58,9 +58,11 @@ def default_config():
     quark_mcp = ""
     if os.path.isdir(quark_root):
         for name in sorted(os.listdir(quark_root)):
-            cand = os.path.join(quark_root, name, "mcp.json")
-            if os.path.isfile(cand):
-                quark_mcp = cand
+            d = os.path.join(quark_root, name)
+            if not os.path.isdir(d):
+                continue
+            if any(os.path.isfile(os.path.join(d, f)) for f in ("mcp.json", "preferences.json", "projects.json")):
+                quark_mcp = os.path.join(d, "mcp.json")
                 break
     if not quark_mcp:
         quark_mcp = os.path.join(quark_root, "<account>", "mcp.json")
@@ -143,6 +145,14 @@ def load_config():
         # migrate legacy split-exe config to the unified exe
         if os.path.basename(str(cfg.get("mcp_exe") or "")).lower() == "memory-hub-mcp.exe":
             cfg["mcp_exe"] = defaults["mcp_exe"]
+        # resolve legacy <account> placeholder in quark MCP path
+        default_quark = next((a.get("mcp", {}).get("path", "") for a in defaults["agents"]
+                              if a.get("id") == "quark"), "")
+        if default_quark and "<account>" not in default_quark:
+            for a in cfg.get("agents", []):
+                mp = a.get("mcp")
+                if a.get("id") == "quark" and isinstance(mp, dict) and "<account>" in str(mp.get("path", "")):
+                    mp["path"] = default_quark
         known = {a.get("id") for a in cfg.get("agents", [])}
         for a in defaults["agents"]:
             if a["id"] not in known:
