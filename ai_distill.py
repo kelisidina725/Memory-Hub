@@ -104,33 +104,56 @@ def _extract_json(reply):
         try:
             obj = json.loads(m.group(0))
             if isinstance(obj, dict):
-                arr = obj.get("memories") if isinstance(obj.get("memories"), list) else obj.get("items")
-                if isinstance(arr, list):
-                    return arr
+                for key in ("memories", "items", "new_memories"):
+                    if isinstance(obj.get(key), list):
+                        return obj[key]
         except Exception:
             pass
     raise ValueError("模型输出无法解析为 JSON 数组：" + text[:160])
 
 
+SKIP_STATUS = {"unanswered", "rejected", "archived", "expired", "obsolete",
+               "invalid", "skipped", "discarded", "draft"}
+
+
+def _field(raw, names, default=""):
+    """Read the first non-empty value from alias keys; accept str or list."""
+    for name in names:
+        v = raw.get(name)
+        if v is None:
+            continue
+        if isinstance(v, list):
+            v = " ".join(str(x) for x in v if x)
+        v = str(v).strip()
+        if v:
+            return v
+    return default
+
+
 def parse_items(reply, need_quote=False, user_text="", max_items=5):
-    """Validate the model's JSON array. For conversations, items without a verbatim user quote are dropped."""
+    """Validate the model's JSON array (canonical schema or object-shaped replies).
+
+    For conversations, items without a verbatim user quote are dropped.
+    """
     arr = _extract_json(reply)
     said = _bare(user_text) if need_quote else ""
     seen, out = set(), []
     for raw in arr:
         if not isinstance(raw, dict):
             continue
-        text = str(raw.get("text") or "").strip()[:500]
+        if _field(raw, ("status", "state")).lower() in SKIP_STATUS:
+            continue
+        text = _field(raw, ("text", "content", "summary", "title"))[:500]
         if not text or text in seen:
             continue
-        kind = KIND_MAP.get(str(raw.get("kind") or "").strip().lower(), "fact")
-        scope = "project" if str(raw.get("scope") or "").strip().lower() == "project" else "global"
-        quote = str(raw.get("quote") or "").strip()
+        kind = KIND_MAP.get(_field(raw, ("kind", "type", "category")).lower(), "fact")
+        scope = "project" if _field(raw, ("scope",)).lower() == "project" else "global"
+        quote = _field(raw, ("quote", "verbatim", "user_quote"))
         if need_quote:
             q = _bare(quote).rstrip("….")
             if len(q) < 2 or q not in said:
                 continue
-        why = str(raw.get("why") or "").strip() or quote
+        why = _field(raw, ("why", "reason", "source", "evidence")) or quote
         out.append({"text": text, "kind": kind, "scope": scope, "why": why[:300]})
         seen.add(text)
         if len(out) >= max_items:
