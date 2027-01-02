@@ -85,8 +85,8 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
   - 疑似中断（`internal_error`、`cancelled`、`interrupted`、10 分钟无进展）不自动出卡，等手动导出。
   - 自动卡带 `source=auto` 与 `session_id`，不顶替人工交接卡，`context_brief` 用 `handoff`（人工优先）+ `handoff_auto` 两个字段返回；同一会话重复中断只更新同一张卡。
   - 导出：`exports/session-<agent>-<id8>.md` 存会话摘录；`POST /api/handoff_export_md {"id":N}` 生成 `exports/handoff-N.md`；`GET /api/handoff_brief?id=N` 返回可直接粘贴的接续包文本；`POST /api/sessions/ai {"handoff_id":N}` 用当前所选模型补全六段（默认手动触发）。手动导出后消息会显示完整导出路径，并附「打开所在文件夹」链接；会话监听区有「打开导出文件夹」按钮，已导出会话行也有「打开文件夹」按钮。`POST /api/open_folder {"path":"..."}`（留空 = 打开 `exports`）用资源管理器打开并选中对应文件，仅允许 memory-hub 目录内路径。
-  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/sessions/delete {"session_ids":["agent:sid",...]}`、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
-  - 面板会话页参照 magpie：左侧按 Agent 分类（WorkBuddy / OpenCode / Claude / 夸克 / 豆包），右侧按该 Agent 的文件夹层级树展示，会话挂在所属文件夹下，无文件夹的归入「默认」；支持多选后批量删除。删除会真实移除该 Agent 的本地会话记录：WorkBuddy / Claude 删除对应 `.jsonl` 会话文件；夸克删除该会话目录；豆包删除对应 agent 会话目录；OpenCode 删除 `opencode.db` 中该会话及其消息/分段等记录，并同步清理 `watcher_state.json` 中的记录（删除前面板会二次确认，不可恢复）
+  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/sessions/delete {"session_ids":["agent:sid",...],"mode":"local"|"origin"}`（`local` = 仅删软件内记录并记入忽略名单防重扫；`origin` = 连同原 Agent 会话一起删，默认）、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
+  - 面板会话页参照 magpie：左侧按 Agent 分类（WorkBuddy / OpenCode / Claude / 夸克 / 豆包 / DeepSeek Harness），右侧按该 Agent 的文件夹层级树展示，会话挂在所属文件夹下，无文件夹的归入「默认」；支持多选后批量删除，点击删除弹出二选一弹窗：**仅删除软件内的会话**（只移除 `watcher_state.json` 记录并加入 `ignored` 忽略名单，原 Agent 会话不动）或**同时删除原助手的会话**（`origin`：WorkBuddy / Claude 删对应 `.jsonl`；夸克删会话目录；豆包删 agent 会话目录；OpenCode 删 `opencode.db` 中该会话及消息/分段；dsh 删会话目录），后者不可恢复
   - 记忆库：已移除归类筛选侧栏；记忆条目支持多选删除，`POST /api/panel/items_delete {"ids":[...]}` 会把条目标记为 `deleted`（不再检索/展示）、拒绝相关待确认合并并退休空主题
   - 交接卡：支持多选后批量「标记所选完成」，`POST /api/panel/handoff_status_many {"ids":[...],"status":"done"}`
 
@@ -135,6 +135,7 @@ copy dist\memory-hub.exe .
 
 ## 整理策略
 
+- **红线：涉及用户个人信息的记忆一律不整理**（姓名、手机号、邮箱、住址、证件号、账号密码、健康、财务、家庭关系等，`hub.is_personal_memory` 判定，偏宽松宁可不整理）：不参与写入查重/待确认合并、不参与 `memory_tidy`、AI 归组按主题卡整卡跳过、主题合并整卡跳过，也不作为合并目标；MCP 说明同步提示 Agent 不要将这类内容写入共享记忆。
 - 写入 `memory_save`：与现有条目相似度 ≥ 0.82 视为重复不新增；0.55–0.82 归入候选主题并进入「待确认合并」队列。
 - `memory_tidy`：字符串级重复合并（不删数据，标 `merged`）；每次整理（手动 / AI / 定时 / 确认合并）在 `tidy_runs` 写一行汇总：`at`、`actor`、`total`（整合条数 = 去重合并条数 + 归组迁入其他主题的条数），详情事件仍存 `events` 供 `memory_events` 追溯，但面板只展示汇总。
 - 语义归组（`ai_tidy.py`）与主题合并（`ai_merge_topics.py`）可手动触发，也可由定时任务按设置每天执行一次（成功后写 `tidy.last`；手动执行同样更新）。

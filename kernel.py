@@ -523,7 +523,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/sessions/delete":
-                r = watcher.delete_sessions(body.get("session_ids") or [])
+                r = watcher.delete_sessions(body.get("session_ids") or [],
+                                            mode=str(body.get("mode") or "origin"))
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/sessions/ai":

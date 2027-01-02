@@ -314,6 +314,13 @@
   .modal .modal-h h2 { margin: 0; font-size: 16px; font-weight: 650; }
   .modal .modal-h .btn { margin-left: auto; }
   .modal .form { margin-bottom: 6px; }
+  .del-opt { display: block; width: 100%; text-align: left; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--inset); cursor: pointer; font: inherit; color: inherit; transition: border-color .15s, background .15s; }
+  .del-opt + .del-opt { margin-top: 10px; }
+  .del-opt:hover { border-color: var(--accent); }
+  .del-opt b { display: block; font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }
+  .del-opt span { display: block; font-size: 12.5px; line-height: 1.65; color: var(--ink-3); }
+  .del-opt.danger:hover { border-color: var(--bad); background: var(--bad-soft); }
+  .del-opt.danger b { color: var(--bad); }
 
   .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #22262A; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; box-shadow: 0 10px 30px -8px rgba(0,0,0,.4); z-index: 40; max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -431,7 +438,7 @@
       <div class="cols">
         <div class="card">
           <div class="card-h">
-            <h2>最近整理</h2><span class="hint">自动合并重复内容，让记忆更清爽</span>
+            <h2>最近整理</h2><span class="hint">自动合并重复内容，让记忆更清爽（个人信息类记忆不参与整理）</span>
             <div class="right">
               <span class="pill plain" id="ai-state">记忆整理：准备中</span>
               <button class="btn sm" id="op-tidy">立刻整理</button>
@@ -455,7 +462,7 @@
       <div class="head">
         <div>
           <h1>记忆库</h1>
-          <p>助手记住的每一条都在这里。上方可以搜关键词、按类型筛选；勾选多条可以一起删除。</p>
+          <p>助手记住的每一条都在这里。上方可以搜关键词、按类型筛选；勾选多条可以一起删除。涉及个人信息的记忆会保持原样，不参与整理。</p>
         </div>
         <div class="acts">
           <button class="btn" id="btn-export-items">导出</button>
@@ -564,7 +571,7 @@
             <label><input type="checkbox" id="sess-sel-all"> 全选当前 Agent</label>
             <span id="sess-sel-count">已选 0 个会话</span>
             <button class="btn sm danger" id="sess-del-selected" disabled>删除所选</button>
-            <span class="hint">删除会同步移除该 Agent 的本地会话记录，不可恢复</span>
+            <span class="hint">可选只删软件内记录，或连同原助手的会话一起删除</span>
           </div>
           <div id="sess-list"></div>
         </div>
@@ -590,7 +597,7 @@
             </div>
             <div id="set-autostart-msg" class="opmsg" style="margin-top:4px"></div>
             <div class="switch-row" style="margin-top:6px">
-              <div class="txt"><b>定时自动整理</b><p>每隔设定小时数自动把重复的记忆合并、相似的内容归到一起，支持小数（如 0.5 = 每半小时）。</p></div>
+              <div class="txt"><b>定时自动整理</b><p>每隔设定小时数自动把重复的记忆合并、相似的内容归到一起，支持小数（如 0.5 = 每半小时）。涉及个人信息的记忆（姓名、电话、住址、账号密码、健康、财务等）一律不会整理，这是红线。</p></div>
               <label class="sw"><input type="checkbox" id="set-tidy-on"><i></i></label>
             </div>
             <div class="field">
@@ -774,6 +781,27 @@
 </div>
 
 <div class="toast" id="toast"></div>
+
+<!-- ============ 删除会话弹窗 ============ -->
+<div class="modal-mask" id="del-modal">
+  <div class="card modal" style="width:min(520px,100%)">
+    <div class="modal-h">
+      <h2>删除会话</h2>
+      <button class="btn sm" id="del-modal-cancel" type="button">取消</button>
+    </div>
+    <p id="del-modal-desc" style="margin:4px 0 12px;line-height:1.7"></p>
+    <div>
+      <button class="del-opt" id="del-mode-local" type="button">
+        <b>仅删除软件内的会话</b>
+        <span>只从 Memory-Hub 里移除这些会话，之后不再显示，也不会被重新扫描进来。各助手自己的会话原样保留，仍能在对应助手里打开。</span>
+      </button>
+      <button class="del-opt danger" id="del-mode-origin" type="button">
+        <b>同时删除原助手的会话（不可恢复）</b>
+        <span>除了移除软件内记录，还会永久删除这些助手中的本地会话原文，删除后无法找回，请谨慎选择。</span>
+      </button>
+    </div>
+  </div>
+</div>
 
 <script>
 const TOKEN = document.querySelector('meta[name="hub-token"]')?.content || '';
@@ -1137,13 +1165,14 @@ function renderReadsFeed() {
 /* ---------- 智能整理状态（只给人话结论，原始输出留在后台日志） ---------- */
 function aiResultText(ai) {
   const out = String(ai.output || '');
-  let merged = 0, grouped = 0, topics = 0;
+  let merged = 0, grouped = 0, topics = 0, personal = 0;
   for (const line of out.split('\n')) {
     if (line.startsWith('stats:')) {
       try {
         const p = JSON.parse(line.slice(6).trim());
         grouped += Number(p.grouped || 0);
         topics += Number(p.topics || 0);
+        personal += Number(p.personal_skipped || 0);
       } catch (e) {}
     }
   }
@@ -1153,6 +1182,7 @@ function aiResultText(ai) {
   if (merged > 0) parts.push(`合并了 ${merged} 条重复记忆`);
   if (grouped > 0) parts.push(`归整了 ${grouped} 条记忆`);
   if (topics > 0) parts.push(`合并了 ${topics} 个相似归类`);
+  if (personal > 0) parts.push(`按红线跳过了 ${personal} 条个人信息类记忆`);
   return parts.length
     ? '整理完成，' + parts.join('，') + '。'
     : '整理完成，没有发现需要合并的内容，记忆本已经很整洁。';
@@ -1688,28 +1718,51 @@ $('#sess-sel-all').onchange = (e) => {
   });
   syncSessSelUI();
 };
-$('#sess-del-selected').onclick = async (e) => {
-  const ids = [...sessSel];
-  if (!ids.length) return;
+let sessDelIds = [];
+
+function openSessDelModal(ids) {
+  sessDelIds = ids.slice();
   const byAgent = {};
   ids.forEach(id => { const a = id.split(':')[0] || 'workbuddy'; byAgent[a] = (byAgent[a] || 0) + 1; });
-  const lines = Object.entries(byAgent).map(([a, n]) => `· ${agentName(a)}：${n} 个`).join('\n');
-  if (!confirm(`确定永久删除选中的 ${ids.length} 个会话？\n${lines}\n\n这会真实删除对应 Agent 下的本地会话记录（文件或数据库记录），删除后无法恢复。`)) return;
-  const btn = e.currentTarget;
+  const lines = Object.entries(byAgent).map(([a, n]) => `${agentName(a)} ${n} 个`).join('、');
+  $('#del-modal-desc').textContent = `已选中 ${ids.length} 个会话（${lines}）。请选择删除范围：`;
+  $('#del-modal').classList.add('on');
+}
+function closeSessDelModal() {
+  $('#del-modal').classList.remove('on');
+  sessDelIds = [];
+}
+async function runDeleteSessions(mode) {
+  const ids = sessDelIds.slice();
+  if (!ids.length) return;
+  const btn = $(mode === 'local' ? '#del-mode-local' : '#del-mode-origin');
   btn.disabled = true;
   try {
-    const d = await api('/api/sessions/delete', { method: 'POST', body: { session_ids: ids } });
+    const d = await api('/api/sessions/delete', { method: 'POST', body: { session_ids: ids, mode } });
     const failed = d.failed || [];
-    setMsg('#sess-msg', `已删除 ${d.deleted} 个会话` +
+    const done = mode === 'local'
+      ? `已从软件内移除 ${d.deleted} 个会话，原助手的会话不受影响`
+      : `已删除 ${d.deleted} 个会话（含原助手的本地记录）`;
+    setMsg('#sess-msg', done +
       (failed.length ? `，${failed.length} 个失败：` + failed.map(f => `${f.session_id}（${f.error || '未知错误'}）`).join('；') : ''),
       failed.length ? 'err' : 'ok');
     sessSel.clear();
+    closeSessDelModal();
     await load();
   } catch (err) {
     setMsg('#sess-msg', '删除失败：' + err.message, 'err');
     btn.disabled = false;
   }
+}
+$('#sess-del-selected').onclick = () => {
+  const ids = [...sessSel];
+  if (!ids.length) return;
+  openSessDelModal(ids);
 };
+$('#del-modal-cancel').onclick = closeSessDelModal;
+$('#del-modal').addEventListener('click', (e) => { if (e.target === $('#del-modal')) closeSessDelModal(); });
+$('#del-mode-local').onclick = () => runDeleteSessions('local');
+$('#del-mode-origin').onclick = () => runDeleteSessions('origin');
 
 function renderSessionsPage() {
   const allRows = pickRows(hubData.sessions, 'agent');

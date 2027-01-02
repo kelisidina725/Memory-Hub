@@ -109,6 +109,7 @@ def _load_state():
     st.setdefault("initialized_at", st["since"])
     st.setdefault("history_done", False)
     st.setdefault("history_done_sources", {})
+    st.setdefault("ignored", [])  # 用户手动移除（仅软件内）的会话，扫描时跳过
     if not st.get("doubao_v2"):
         # v2: Doubao only flags a *trailing* tool failure as a candidate (mid-run failed commands are normal)
         st["files"] = {k: v for k, v in (st.get("files") or {}).items() if (v.get("agent") or "") != "doubao"}
@@ -132,6 +133,10 @@ def _save_state():
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False)
     os.replace(tmp, STATE_PATH)
+
+
+def _ignored_refs(st):
+    return set(st.get("ignored") or [])
 
 
 def _new_entry(session_id, path, agent=AGENT):
@@ -516,6 +521,7 @@ def _scan_oc(st, since, allow_auto):
         return False
     changed = False
     try:
+        ignored = _ignored_refs(st)
         rows = con.execute(
             "SELECT id, title, directory, time_updated FROM session_v2 "
             "WHERE time_updated >= ? ORDER BY time_updated DESC LIMIT 40", (since,)).fetchall()
@@ -523,6 +529,8 @@ def _scan_oc(st, since, allow_auto):
             key = f"opencode:{s['id']}"
             ent = st["files"].get(key)
             if ent is None:
+                if key in ignored:
+                    continue
                 ent = _new_entry(s["id"], "", "opencode")
                 st["files"][key] = ent
             ent["title"] = ent.get("title") or (s["title"] or "")
@@ -538,7 +546,7 @@ def _scan_oc(st, since, allow_auto):
             for s in hrows:
                 if len(hist) >= HISTORY_LIMIT * 3 or s["id"] in have:
                     continue
-                if f"opencode:{s['id']}" in st["files"]:
+                if f"opencode:{s['id']}" in st["files"] or f"opencode:{s['id']}" in ignored:
                     continue
                 r = con.execute(
                     "SELECT data FROM session_message WHERE session_id=? AND type='idle' "
@@ -723,6 +731,7 @@ def _scan_cl(st, since, allow_auto):
     except OSError:
         return False
     changed = False
+    ignored = _ignored_refs(st)
     if not st.setdefault("history_done_sources", {}).get("claude"):
         hist = st.setdefault("history", [])
         have = {h.get("session_id") for h in hist}
@@ -736,6 +745,8 @@ def _scan_cl(st, since, allow_auto):
         for _, p in infos[: HISTORY_LIMIT * 3]:
             m = _tail_meta_cl(p)
             if not m or m["sid"] in have or f"claude:{m['sid']}" in st["files"]:
+                continue
+            if f"claude:{m['sid']}" in ignored:
                 continue
             if m["last_kind"] not in ("error", "interrupt"):
                 continue
@@ -758,9 +769,12 @@ def _scan_cl(st, since, allow_auto):
             continue
         mtime = stt.st_mtime * 1000
         if ent is None:
+            sid = os.path.splitext(os.path.basename(p))[0]
+            if f"claude:{sid}" in ignored:
+                continue
             if mtime < since:
                 continue
-            ent = _new_entry(os.path.splitext(os.path.basename(p))[0], p, "claude")
+            ent = _new_entry(sid, p, "claude")
             files[key] = ent
             changed = True
         if stt.st_size < int(ent.get("offset") or 0):
@@ -1007,6 +1021,7 @@ def _scan_quark(st, since, allow_auto):
     if not found:
         return False
     changed = False
+    ignored = _ignored_refs(st)
     if not st.setdefault("history_done_sources", {}).get("quark"):
         hist = st.setdefault("history", [])
         have = {h.get("session_id") for h in hist}
@@ -1023,6 +1038,8 @@ def _scan_quark(st, since, allow_auto):
                 continue
             sid = m["session_id"]
             if sid in have or f"quark:{sid}" in st["files"]:
+                continue
+            if f"quark:{sid}" in ignored:
                 continue
             hist.append({"session_id": sid, "agent": "quark", "file": p,
                          "title": m["title"], "project": m["project"], "stop": m["stop"],
@@ -1041,6 +1058,8 @@ def _scan_quark(st, since, allow_auto):
         mtime = stt.st_mtime * 1000
         sid = os.path.basename(os.path.dirname(p))
         if ent is None:
+            if f"quark:{sid}" in ignored:
+                continue
             if mtime < since:
                 continue
             ent = _new_entry(sid, p, "quark")
@@ -1248,6 +1267,7 @@ def _scan_doubao(st, since, allow_auto):
     if not found:
         return False
     changed = False
+    ignored = _ignored_refs(st)
     if not st.setdefault("history_done_sources", {}).get("doubao"):
         hist = st.setdefault("history", [])
         have = {h.get("session_id") for h in hist}
@@ -1264,6 +1284,8 @@ def _scan_doubao(st, since, allow_auto):
                 continue
             sid = m["session_id"]
             if sid in have or f"doubao:{sid}" in st["files"]:
+                continue
+            if f"doubao:{sid}" in ignored:
                 continue
             hist.append({"session_id": sid, "agent": "doubao", "file": p,
                          "title": m["title"], "project": m["project"], "stop": m["stop"],
@@ -1282,6 +1304,8 @@ def _scan_doubao(st, since, allow_auto):
         mtime = stt.st_mtime * 1000
         sid = _doubao_sid(p)
         if ent is None:
+            if f"doubao:{sid}" in ignored:
+                continue
             if mtime < since:
                 continue
             ent = _new_entry(sid, p, "doubao")
@@ -1386,6 +1410,7 @@ def _scan_dsh(st, since, allow_auto):
     if not found:
         return False
     changed = False
+    ignored = _ignored_refs(st)
     files = st["files"]
     for p in found:
         key = os.path.normcase(os.path.abspath(p))
@@ -1398,6 +1423,8 @@ def _scan_dsh(st, since, allow_auto):
         sid = os.path.basename(os.path.dirname(p))
         ent = files.get(key)
         if ent is None:
+            if f"dsh:{sid}" in ignored:
+                continue
             if mtime < since:
                 continue
             ent = _new_entry(sid, p, "dsh")
@@ -1436,6 +1463,8 @@ def _scan_dsh(st, since, allow_auto):
                 continue
             m = _dsh_meta(raw, p)
             if not m["stop"] or os.path.getmtime(p) * 1000 >= since or m["session_id"] in have:
+                continue
+            if f"dsh:{m['session_id']}" in ignored:
                 continue
             hist.append({**m, "agent": "dsh"})
         st["history_done_sources"]["dsh"] = True
@@ -1575,9 +1604,12 @@ def _scan_history(st, paths_found):
             continue
     infos.sort(reverse=True)
     hist = []
+    ignored = _ignored_refs(st)
     for _, p in infos[: HISTORY_LIMIT * 3]:
         m = _tail_meta(p)
         if not m:
+            continue
+        if f"workbuddy:{m['session_id']}" in ignored:
             continue
         if m["stop"] not in ("error", "cancelled"):
             continue
@@ -1612,6 +1644,7 @@ def _wb_paths():
 def _scan_wb(st, found, since, allow_auto):
     changed = False
     files = st["files"]
+    ignored = _ignored_refs(st)
     for p in found:
         key = os.path.normcase(os.path.abspath(p))
         ent = files.get(key)
@@ -1621,9 +1654,12 @@ def _scan_wb(st, found, since, allow_auto):
             continue
         mtime = stt.st_mtime * 1000
         if ent is None:
+            sid = os.path.splitext(os.path.basename(p))[0]
+            if f"workbuddy:{sid}" in ignored:
+                continue
             if mtime < since:
                 continue
-            ent = _new_entry(os.path.splitext(os.path.basename(p))[0], p, "workbuddy")
+            ent = _new_entry(sid, p, "workbuddy")
             files[key] = ent
             _parse_file(ent, since, allow_auto)
             changed = True
@@ -1824,12 +1860,18 @@ def _delete_source(agent, item):
     raise RuntimeError(f"不支持的会话来源：{agent}")
 
 
-def delete_sessions(session_ids):
-    """Permanently delete the selected sessions from the agents' own storage + watcher state.
+def delete_sessions(session_ids, mode="origin"):
+    """Delete the selected sessions from Memory-Hub, optionally including source records.
 
-    File-based agents (WorkBuddy / Claude / Quark / Doubao): delete the session file or
+    mode="local"  : only remove them from Memory-Hub (watcher state + ignore list) so they
+                    stop showing up and are not re-scanned; the agents' own records stay.
+    mode="origin" : also permanently delete the agents' own session records (default).
+    File-based agents (WorkBuddy / Claude / Quark / Doubao / dsh): delete the session file or
     session directory. OpenCode: delete the session rows from opencode.db.
     """
+    mode = str(mode or "origin").strip().lower()
+    if mode not in ("local", "origin"):
+        raise ValueError("mode 仅支持 local 或 origin")
     refs = [str(x) for x in (session_ids or []) if str(x).strip()]
     if not refs:
         raise ValueError("session_ids is required")
@@ -1854,16 +1896,16 @@ def delete_sessions(session_ids):
                 results.append(item)
                 failed.append(item)
                 continue
-            try:
-                if live is not None:
-                    info = _delete_source(agent, live)
-                else:
-                    info = _delete_source(agent, hist)
-            except Exception as e:
-                item = {"session_id": ref, "ok": False, "error": str(e)}
-                results.append(item)
-                failed.append(item)
-                continue
+            if mode == "origin":
+                try:
+                    info = _delete_source(agent, live if live is not None else hist)
+                except Exception as e:
+                    item = {"session_id": ref, "ok": False, "error": str(e)}
+                    results.append(item)
+                    failed.append(item)
+                    continue
+            else:
+                info = {"removed": False, "local_only": True}
             if live_key is not None:
                 st["files"].pop(live_key, None)
                 changed = True
@@ -1872,6 +1914,12 @@ def delete_sessions(session_ids):
                     st["history"].remove(hist)
                 except ValueError:
                     pass
+                changed = True
+            # 记进忽略名单：仅删软件内记录后，下次扫描不会把会话又收回来
+            ref_canon = f"{agent}:{sid}"
+            ignored = st.setdefault("ignored", [])
+            if ref_canon not in ignored:
+                ignored.append(ref_canon)
                 changed = True
             results.append({"session_id": ref, "ok": True, **info})
         if changed:

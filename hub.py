@@ -277,6 +277,41 @@ def _candidate_rows(con, project_id):
     return out
 
 
+# ---------- 红线：涉及用户个人信息的记忆不参与任何整理 ----------
+_PERSONAL_PATTERNS = [
+    re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),                       # 手机号
+    re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}"),                   # 邮箱
+    re.compile(r"(?<![0-9A-Za-z])\d{17}[\dXx](?![0-9A-Za-z])"),     # 身份证号
+    re.compile(r"(?<!\d)\d{16,19}(?!\d)"),                          # 银行卡 / 长账号
+    re.compile(r"(?i)\b(?:sk|pk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{12,}"),  # 常见密钥
+]
+_PERSONAL_WORDS_RE = re.compile(
+    r"(密码|口令|验证码|私钥|"
+    r"身份证|护照|驾驶证|社保|医保|银行卡|信用卡|"
+    r"住址|家庭地址|收货地址|门牌号?|"
+    r"手机号|手机号码|电话号码|联系电话|微信号|qq\s*号|"
+    r"生日|出生年月|出生日期|血型|病史|病历|过敏|用药|服药|体检报告|"
+    r"工资|薪资|月薪|年薪|存款|贷款|房贷|负债|"
+    r"家庭成员|老公|老婆|丈夫|妻子|儿子|女儿|父亲|母亲|老爸|老妈|"
+    r"真实姓名|我的名字|我叫)",
+    re.I,
+)
+
+
+def is_personal_memory(text):
+    """红线：判断一条记忆是否涉及用户个人信息。
+
+    整理（写入查重、立刻整理、AI 归组、主题合并）一律不触碰这类记忆。
+    判定故意偏宽松：误判只是少整理一条，漏判会破坏红线。
+    """
+    s = str(text or "")
+    if not s.strip():
+        return False
+    if any(p.search(s) for p in _PERSONAL_PATTERNS):
+        return True
+    return bool(_PERSONAL_WORDS_RE.search(s))
+
+
 def memory_save(text, project=None, topic_key=None, kind="fact", why="", agent="", session=""):
     text = (text or "").strip()
     if not text:
@@ -284,7 +319,10 @@ def memory_save(text, project=None, topic_key=None, kind="fact", why="", agent="
     con = connect()
     try:
         pid = ensure_project(con, project) if project else None
-        cands = _candidate_rows(con, pid)
+        personal = is_personal_memory(text)
+        # 红线：个人信息类记忆不参与相似合并/待确认队列，也绝不作为合并目标
+        cands = [] if personal else [
+            r for r in _candidate_rows(con, pid) if not is_personal_memory(r["content"])]
         best_s, best_r = 0.0, None
         for r in cands:
             s = sim(text, r["content"])
@@ -407,13 +445,17 @@ def memory_events(limit=30):
 
 
 def memory_tidy(agent="auto", record=True):
-    """Merge near-duplicate active items across topics; report pending merges left."""
+    """Merge near-duplicate active items across topics; report pending merges left.
+
+    红线：涉及个人信息的记忆不参与整理，也不作为合并目标。
+    """
     con = connect()
     try:
         rows = con.execute(
             "SELECT i.id, i.topic_id, i.content FROM items i JOIN topics t ON t.id=i.topic_id "
             "WHERE i.status='active' AND t.status='active' ORDER BY i.id"
         ).fetchall()
+        rows = [r for r in rows if not is_personal_memory(r["content"])]
         merged = 0
         merged_ids = set()
         for i in range(len(rows)):
@@ -534,6 +576,9 @@ def resolve_pending(pending_id, accept, actor="user"):
         if accept:
             tgt = con.execute("SELECT * FROM items WHERE id=?", (row["target_item_id"],)).fetchone()
             new = con.execute("SELECT * FROM items WHERE id=?", (row["new_item_id"],)).fetchone()
+            # 红线：涉及个人信息的记忆不参与合并（旧队列里的待确认也拦下）
+            if is_personal_memory((tgt["content"] if tgt else "") + " " + (new["content"] if new else "")):
+                raise ValueError("红线：涉及个人信息的记忆不参与整理合并")
             if tgt and new and new["status"] == "active":
                 merged_text = tgt["content"]
                 if norm(new["content"]) not in norm(merged_text):

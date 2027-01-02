@@ -21,6 +21,16 @@ def parse_json(text):
     return json.loads(m.group(0))
 
 
+def select_tidy_rows(rows):
+    """红线：个人信息类记忆整张主题卡跳过，不参与归组/改名。
+
+    返回 (可整理的条目, 被跳过的条目数)。
+    """
+    personal_topics = {r["topic_id"] for r in rows if hub.is_personal_memory(r["content"])}
+    kept = [r for r in rows if r["topic_id"] not in personal_topics]
+    return kept, len(rows) - len(kept)
+
+
 def main():
     hub.init_db()
     con = hub.connect()
@@ -29,10 +39,17 @@ def main():
         "WHERE i.status='active' AND t.status='active' ORDER BY i.id"
     ).fetchall()
     con.close()
+    rows, personal_skipped = select_tidy_rows(rows)
     if not rows:
-        print("no active items")
+        if personal_skipped:
+            print("no active items to tidy (personal memories kept untouched: %d)" % personal_skipped)
+            print("stats:", json.dumps({"grouped": 0, "groups": 0, "personal_skipped": personal_skipped}, ensure_ascii=False))
+        else:
+            print("no active items")
         return
     print("model:", llm.resolve(llm.current_spec())["spec"])
+    if personal_skipped:
+        print("personal memories skipped (red line): %d" % personal_skipped)
 
     # cluster per scope (project/global) so cards do not mix projects
     buckets = {}
@@ -51,6 +68,8 @@ def main():
             "1. 只有确实相关才归一组；不确定的单独成组。\n"
             "2. 每条记忆只能出现在一个组里。\n"
             "3. 只输出 JSON，格式：{\"groups\":[{\"name\":\"主题名\",\"key\":\"topic-key\",\"ids\":[1,2,3]}]}\n"
+            "4. 红线：涉及用户个人信息的记忆（姓名、手机号、邮箱、住址、证件号、账号密码、健康、财务、家庭关系等）"
+            "一律不要归组、不要改名、不要移动，保持原样，即使彼此相似也不要合并。\n"
             f"记忆列表：\n{lines}"
         )
         reply = llm.chat(prompt)
@@ -67,7 +86,8 @@ def main():
     n_items = con.execute("SELECT COUNT(*) FROM items WHERE status='active'").fetchone()[0]
     con.close()
     print("after ai tidy:", {"active_topics": n_topics, "active_items": n_items, "groups": total_groups})
-    print("stats:", json.dumps({"grouped": total_moved, "groups": total_applied}, ensure_ascii=False))
+    print("stats:", json.dumps({"grouped": total_moved, "groups": total_applied,
+                                "personal_skipped": personal_skipped}, ensure_ascii=False))
 
 
 def apply_groups(items, groups):
