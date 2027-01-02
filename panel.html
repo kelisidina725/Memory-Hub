@@ -422,7 +422,7 @@
         </div>
         <div class="card stat click" data-go="sessions">
           <div class="top"><span class="ico" style="background:var(--bad-soft)"><svg viewBox="0 0 24 24" fill="none" stroke="var(--bad)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="8.5"/></svg></span>中断的对话</div>
-          <div class="n" id="st-sess">-</div><div class="tip">可以一键生成交接卡</div>
+          <div class="n" id="st-sess">-</div><div class="tip">可以一键复制交接卡</div>
         </div>
         <div class="card stat click" data-go="overview">
           <div class="top"><span class="ico" style="background:var(--info-soft)"><svg viewBox="0 0 24 24" fill="none" stroke="var(--info)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5l2.8 2.8L16 9.5"/><circle cx="12" cy="12" r="8.5"/></svg></span>已自动整理</div>
@@ -540,7 +540,7 @@
       <div class="head">
         <div>
           <h1>会话</h1>
-          <p>这里列出各个助手里「做到一半断掉」的对话。生成交接卡后，别的助手就能接着做；导出过的会话还能补导出 md 或让 AI 完善。</p>
+          <p>这里列出各个助手里「做到一半断掉」的对话。复制交接卡后，粘贴给别的助手就能接着做；需要留档时还能导出 md 或让 AI 完善。</p>
         </div>
         <div class="acts" id="fp-sessions"></div>
         <div class="acts">
@@ -552,7 +552,7 @@
       <div class="card" style="margin-bottom:14px">
         <div class="card-b" style="padding-top:6px">
           <div class="switch-row">
-            <div class="txt"><b>自动发现中断的对话</b><p id="watch-on-tip">只读扫描 WorkBuddy / OpenCode / Claude / 夸克 / 豆包 五端会话记录，不改动任何文件。</p></div>
+            <div class="txt"><b>自动发现中断的对话</b><p id="watch-on-tip">只读检查 6 个助手的会话记录，不改动任何文件。</p></div>
             <label class="sw"><input type="checkbox" id="set-watch-on"><i></i></label>
           </div>
           <div class="switch-row">
@@ -683,10 +683,10 @@
           </div>
           <div class="adv-item">
             <h4>监听细节</h4>
-            <p>五端会话来源、扫描间隔与起点。</p>
-            <div class="kv"><span>扫描间隔</span><span id="kv-interval">-</span></div>
-            <div class="kv"><span>记录起点</span><span id="kv-since">-</span></div>
-            <div class="kv"><span>来源</span><span>WorkBuddy / OpenCode / Claude / 夸克 / 豆包</span></div>
+            <p>6 个助手的会话来源、检查间隔与开始记录时间。</p>
+            <div class="kv"><span>检查间隔</span><span id="kv-interval">-</span></div>
+            <div class="kv"><span>开始记录</span><span id="kv-since">-</span></div>
+            <div class="kv"><span>来源</span><span>WorkBuddy / DeepSeek Harness / OpenCode / Claude / 夸克 / 豆包</span></div>
           </div>
           <div class="adv-item wide">
             <h4>自定义供应商</h4>
@@ -933,10 +933,18 @@ async function exportMd(hid) {
 
 async function exportSession(sid) {
   try {
-    const r = await api('/api/sessions/export', { method: 'POST', body: { session_id: sid } });
-    toast(`已生成交接卡 #${r.handoff_id}` + (r.existing ? '（已存在）' : ''));
+    const r = await api('/api/sessions/export', { method: 'POST', body: { session_id: sid, no_md: true } });
+    let text = '';
+    try {
+      const b = await api('/api/handoff_brief?id=' + r.handoff_id);
+      text = b.text || '';
+    } catch (e) {}
+    const ok = text ? await copyText(text) : false;
+    if (ok) toast(`交接卡已复制，可直接粘贴给新助手`);
+    else if (text) { showFallback(text); toast('剪贴板不可用：交接卡文本已放到页面底部，请手动复制'); }
+    else toast(`交接卡已生成，但复制失败，可稍后在卡片上点「复制接续包」`);
     await load();
-  } catch (e) { toast('导出失败：' + e.message); }
+  } catch (e) { toast('复制交接卡失败：' + e.message); }
 }
 
 async function aiRefine(hid, btn) {
@@ -1092,7 +1100,7 @@ function renderTodo() {
         </div>
         <div class="side-acts">
           <button class="btn sm" data-go="sessions">去看看</button>
-          <button class="btn sm primary" data-sess-export="${esc(s.session_id)}">生成交接卡</button>
+          <button class="btn sm primary" data-sess-export="${esc(s.session_id)}">复制交接卡</button>
         </div>
       </div>`);
   });
@@ -1617,19 +1625,19 @@ function renderSessCard(s) {
     acts.push(`<button class="btn sm" data-md="${s.handoff_id}">导出 md</button>`);
     acts.push(`<button class="btn sm" data-ai="${s.handoff_id}">AI 完善</button>`);
   } else if (s.state === 'candidate' || s.state === 'history') {
-    acts.push(`<button class="btn sm primary" data-sess-export="${esc(s.session_id)}">生成交接卡</button>`);
+    acts.push(`<button class="btn sm primary" data-sess-export="${esc(s.session_id)}">复制交接卡</button>`);
   }
   if (s.export_path) acts.push(`<button class="btn sm" data-open-dir="${esc(s.export_path)}">打开文件夹</button>`);
-  const proj = normPath(s.project);
   const sidFull = String(s.session_id || '');
-  const sidShort = sidFull.includes(':') ? sidFull.slice(sidFull.indexOf(':') + 1) : sidFull;
+  const rawSid = sidFull.includes(':') ? sidFull.slice(sidFull.indexOf(':') + 1) : sidFull;
+  const sidShort = rawSid.replace(/^session-/, '') || rawSid;
   const checked = sessSel.has(sidFull) ? ' checked' : '';
   return `
       <div class="card sess" data-sess-id="${esc(sidFull)}">
         <input type="checkbox" class="sel chk-sess" data-sess-id="${esc(sidFull)}"${checked} aria-label="选择会话">
         <div class="info">
           <b>${esc(s.title || '(无标题)')}</b>
-          <span>${esc(agentName(s.agent))} · ${esc(sidShort.slice(0, 8))}${proj ? ' · ' + esc(proj.split('/').slice(-2).join('/')) : ' · 默认'} · 最后活动 ${fmt(s.last_ts)}</span>
+          <span>会话 #${esc(sidShort.slice(0, 8))} · 最后活动 ${fmt(s.last_ts)}</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
           ${sessStatePill(s)}
@@ -1843,13 +1851,14 @@ function renderSettingsPage(se) {
   if (document.activeElement !== won) won.checked = !!w.on;
   const wauto = $('#set-watch-auto');
   if (document.activeElement !== wauto) wauto.checked = !!w.auto_handoff;
+  const wstep = w.interval || 30;
   $('#watch-msg').textContent = w.on
-    ? `已启用 · 每 ${w.interval || 30} 秒扫描` + (w.since ? ` · 起点 ${String(w.since).replace('T', ' ')}` : '') + (w.auto_handoff ? ' · 额度类中断自动出卡' : '')
+    ? `已开启 · 每 ${wstep} 秒自动检查一次` + (w.auto_handoff ? ' · 额度用完自动生成交接卡' : '')
     : '已关闭';
   $('#watch-on-tip').textContent = w.on
-    ? `每 ${w.interval || 30} 秒只读扫描五端会话来源${w.since ? `，从 ${String(w.since).replace('T', ' ')} 开始记录` : ''}。`
-    : '当前已关闭，打开后开始只读扫描五端会话记录。';
-  $('#kv-interval').textContent = (w.interval || 30) + ' 秒';
+    ? `每 ${wstep} 秒自动检查 6 个助手的会话，只读，不会改动任何文件。`
+    : '打开后会定时检查各助手的会话，发现中断的对话会列在这里。';
+  $('#kv-interval').textContent = wstep + ' 秒';
   $('#kv-since').textContent = w.since ? String(w.since).replace('T', ' ') : '-';
 
   // 高级设置 kv

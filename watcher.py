@@ -1509,7 +1509,7 @@ def _write_excerpt(ent, reason, meta):
     return path
 
 
-def _export(ent, actor="watcher"):
+def _export(ent, actor="watcher", write_md=True):
     sid = ent["session_id"]
     agent = ent.get("agent") or AGENT
     term = ent.get("terminal") or {}
@@ -1551,11 +1551,12 @@ def _export(ent, actor="watcher"):
     ent["exported_at"] = _now()
     ent["state"] = "exported"
     ent["reason"] = reason
-    try:
-        ent["export_path"] = _write_excerpt(ent, reason, meta)
-    except OSError as e:
-        ent["export_path"] = ""
-        ent["export_error"] = f"excerpt: {e}"[:200]
+    if write_md:
+        try:
+            ent["export_path"] = _write_excerpt(ent, reason, meta)
+        except OSError as e:
+            ent["export_path"] = ""
+            ent["export_error"] = f"excerpt: {e}"[:200]
     return ent["handoff_id"]
 
 
@@ -1943,7 +1944,7 @@ def _find(session_id):
     raise ValueError(f"session not found: {session_id}")
 
 
-def _export_history(agent, item):
+def _export_history(agent, item, write_md=True):
     """Build a full accumulator for a history item and export it (manual only)."""
     sid = item["session_id"]
     ent = _new_entry(sid, item.get("file") or "", agent)
@@ -1995,14 +1996,17 @@ def _export_history(agent, item):
                            "stop": item.get("stop") or "error", "code": item.get("reason") or "interrupted",
                            "msg": item.get("msg") or "", "ts": item.get("ts") or _now()}
     ent["reason"] = item.get("reason") or "interrupted"
-    hid = _export(ent)
+    hid = _export(ent, write_md=write_md)
     if not hid:
         raise RuntimeError(ent.get("export_error") or "export failed")
     return ent
 
 
-def export_session(session_id):
-    """Manually export a listed/candidate session into an auto handoff card."""
+def export_session(session_id, write_md=True):
+    """Export a listed/candidate session into an auto handoff card text.
+
+    write_md=False skips writing the session excerpt .md (panel copy-to-clipboard path).
+    """
     with _LOCK:
         st = _load_state()
         kind, item = _find(session_id)
@@ -2015,7 +2019,7 @@ def export_session(session_id):
                 item["terminal"] = {"key": f"manual:{_now()}", "stop": "manual", "code": "manual",
                                     "msg": "手动导出", "ts": item.get("last_ts") or _now()}
             item["reason"] = item.get("reason") or (item.get("terminal") or {}).get("code") or "manual"
-            hid = _export(item)
+            hid = _export(item, write_md=write_md)
             _save_state()
             if not hid:
                 raise RuntimeError(item.get("export_error") or "export failed")
@@ -2026,7 +2030,7 @@ def export_session(session_id):
                     "project": item.get("project") or "",
                     "path": item.get("export_path") or hub.EXPORT_DIR}
         agent = item.get("agent") or AGENT
-        ent = _export_history(agent, item)
+        ent = _export_history(agent, item, write_md=write_md)
         hid = ent["handoff_id"]
         item["handoff_id"] = hid
         item["exported_at"] = ent.get("exported_at")

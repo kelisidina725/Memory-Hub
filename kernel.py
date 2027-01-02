@@ -519,7 +519,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **watcher.scan(allow_auto=bool(watch_of(load_config()).get("auto_handoff", False)))})
                 return
             if path == "/api/sessions/export":
-                r = watcher.export_session(str(body.get("session_id") or ""))
+                r = watcher.export_session(str(body.get("session_id") or ""),
+                                           write_md=not bool(body.get("no_md")))
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/sessions/delete":

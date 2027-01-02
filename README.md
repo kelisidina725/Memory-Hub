@@ -85,7 +85,7 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
   - 疑似中断（`internal_error`、`cancelled`、`interrupted`、10 分钟无进展）不自动出卡，等手动导出。
   - 自动卡带 `source=auto` 与 `session_id`，不顶替人工交接卡，`context_brief` 用 `handoff`（人工优先）+ `handoff_auto` 两个字段返回；同一会话重复中断只更新同一张卡。
   - 导出：`exports/session-<agent>-<id8>.md` 存会话摘录；`POST /api/handoff_export_md {"id":N}` 生成 `exports/handoff-N.md`；`GET /api/handoff_brief?id=N` 返回可直接粘贴的接续包文本；`POST /api/sessions/ai {"handoff_id":N}` 用当前所选模型补全六段（默认手动触发）。手动导出后消息会显示完整导出路径，并附「打开所在文件夹」链接；会话监听区有「打开导出文件夹」按钮，已导出会话行也有「打开文件夹」按钮。`POST /api/open_folder {"path":"..."}`（留空 = 打开 `exports`）用资源管理器打开并选中对应文件，仅允许 memory-hub 目录内路径。
-  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/sessions/delete {"session_ids":["agent:sid",...],"mode":"local"|"origin"}`（`local` = 仅删软件内记录并记入忽略名单防重扫；`origin` = 连同原 Agent 会话一起删，默认）、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
+  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"...","no_md":true}`（`no_md=true` 供面板「复制交接卡」使用：生成交接卡并返回 id，不写会话摘录 md；默认写 `path` 导出文件路径）、`POST /api/sessions/delete {"session_ids":["agent:sid",...],"mode":"local"|"origin"}`（`local` = 仅删软件内记录并记入忽略名单防重扫；`origin` = 连同原 Agent 会话一起删，默认）、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
   - 面板会话页参照 magpie：左侧按 Agent 分类（WorkBuddy / OpenCode / Claude / 夸克 / 豆包 / DeepSeek Harness），右侧按该 Agent 的文件夹层级树展示，会话挂在所属文件夹下，无文件夹的归入「默认」；支持多选后批量删除，点击删除弹出二选一弹窗：**仅删除软件内的会话**（只移除 `watcher_state.json` 记录并加入 `ignored` 忽略名单，原 Agent 会话不动）或**同时删除原助手的会话**（`origin`：WorkBuddy / Claude 删对应 `.jsonl`；夸克删会话目录；豆包删 agent 会话目录；OpenCode 删 `opencode.db` 中该会话及消息/分段；dsh 删会话目录），后者不可恢复
   - 记忆库：已移除归类筛选侧栏；记忆条目支持多选删除，`POST /api/panel/items_delete {"ids":[...]}` 会把条目标记为 `deleted`（不再检索/展示）、拒绝相关待确认合并并退休空主题
   - 交接卡：支持多选后批量「标记所选完成」，`POST /api/panel/handoff_status_many {"ids":[...],"status":"done"}`
@@ -127,7 +127,7 @@ copy dist\memory-hub.exe .
 - 交接卡「标记完成 / 重新打开」→ `POST /api/panel/handoff_status`（`open` / `done` / `dropped`）
 - 搜索测试 → `POST /api/tool/memory_search`；续接测试 → `POST /api/tool/context_brief`（模拟接手，看接力包）
 - 确认/拒绝合并 → `POST /api/panel/resolve`
-- 会话监听：`立即扫描` → `POST /api/sessions/scan`；`导出交接卡` → `POST /api/sessions/export`；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）；删除所选会话 → `POST /api/sessions/delete`
+- 会话监听：`立即扫描` → `POST /api/sessions/scan`；`复制交接卡` → `POST /api/sessions/export {"session_id":..., "no_md":true}` + `GET /api/handoff_brief?id=N` 复制到剪贴板（不自动写 md）；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）；删除所选会话 → `POST /api/sessions/delete`
 - 交接卡列表每条带「复制接续包 / 导出 md」，自动卡带「自动 · 会话id前8位」标记；列表左上方可勾选多张后「标记所选完成」
 - 设置页「软件更新」：检查更新 / 后台下载进度 / 立即重启更新；下载完成弹窗提醒（稍后或立即重启）
 
