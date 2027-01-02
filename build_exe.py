@@ -18,6 +18,7 @@ COMMON = [
     "--hidden-import", "updater",
     "--hidden-import", "version",
     "--hidden-import", "watcher",
+    "--hidden-import", "pyzstd",
 ]
 
 

@@ -431,11 +431,11 @@
       <div class="cols">
         <div class="card">
           <div class="card-h">
-            <h2>最近整理</h2><span class="hint">去重合并的执行记录</span>
+            <h2>最近整理</h2><span class="hint">自动合并重复内容，让记忆更清爽</span>
             <div class="right">
-              <span class="pill plain" id="ai-state">AI 记忆整理：…</span>
+              <span class="pill plain" id="ai-state">记忆整理：准备中</span>
               <button class="btn sm" id="op-tidy">立刻整理</button>
-              <button class="btn sm primary" id="op-ai">AI 记忆整理</button>
+              <button class="btn sm primary" id="op-ai">智能整理</button>
             </div>
           </div>
           <div class="card-b">
@@ -590,7 +590,7 @@
             </div>
             <div id="set-autostart-msg" class="opmsg" style="margin-top:4px"></div>
             <div class="switch-row" style="margin-top:6px">
-              <div class="txt"><b>定时 AI 记忆整理</b><p>每隔设定小时数自动整理记忆（AI 归组 + 合并主题 + 去重），支持小数（如 0.5 = 每半小时）。</p></div>
+              <div class="txt"><b>定时自动整理</b><p>每隔设定小时数自动把重复的记忆合并、相似的内容归到一起，支持小数（如 0.5 = 每半小时）。</p></div>
               <label class="sw"><input type="checkbox" id="set-tidy-on"><i></i></label>
             </div>
             <div class="field">
@@ -786,9 +786,9 @@ const fmtUptime = (s) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return '内核已运行 ' + (h ? h + '时' : '') + m + '分' + sec + '秒';
 };
-const KNOWN_AGENTS = ['workbuddy', 'opencode', 'claude-desktop', 'claude', 'quark', 'doubao'];
-const AVATAR = { workbuddy: 'WB', opencode: 'OC', 'claude-desktop': 'CL', claude: 'CL', quark: 'QK', doubao: 'DB' };
-const AGENT_NAME = { workbuddy: 'WorkBuddy', opencode: 'OpenCode', 'claude-desktop': 'Claude Desktop', claude: 'Claude', quark: '夸克 Agent', doubao: '豆包 Agent' };
+const KNOWN_AGENTS = ['workbuddy', 'opencode', 'claude-desktop', 'claude', 'quark', 'doubao', 'dsh'];
+const AVATAR = { workbuddy: 'WB', opencode: 'OC', 'claude-desktop': 'CL', claude: 'CL', quark: 'QK', doubao: 'DB', dsh: 'DS' };
+const AGENT_NAME = { workbuddy: 'WorkBuddy', opencode: 'OpenCode', 'claude-desktop': 'Claude Desktop', claude: 'Claude', quark: '夸克 Agent', doubao: '豆包 Agent', dsh: 'DeepSeek Harness' };
 const agentName = (a) => AGENT_NAME[a] || a || '未知';
 const KIND_LABEL = { fact: '事实', preference: '偏好', decision: '决策', pitfall: '踩坑', persona: '角色' };
 const avatarOf = (a) => AVATAR[a] || String(a || '?').slice(0, 2).toUpperCase();
@@ -1092,25 +1092,72 @@ function renderTodo() {
   box.querySelectorAll('[data-sess-export]').forEach(b => b.onclick = () => exportSession(b.dataset.sessExport));
 }
 
+/* 只面向普通用户展示：过滤内部联调/测试来源，把工具名和结果翻成人话 */
+const INTERNAL_AGENT_RE = /^(smoke|test|debug|panel)([-_].*)?$/i;
+const READ_ACTION = {
+  context_brief: '查看了记忆概览',
+  memory_search: '搜索了记忆',
+  handoff_load: '读取了交接卡',
+};
+function isInternalAgent(a) { return INTERNAL_AGENT_RE.test(String(a || '').trim()); }
+function cleanQuery(q) {
+  return String(q || '').replace(/\[[^\]]*\]/g, '').trim();
+}
+
+function tidyResultText(r) {
+  const merged = Number(r.merged || 0), grouped = Number(r.grouped || 0);
+  const total = Number(r.total || 0);
+  if (total <= 0) return '检查完毕，没有发现需要合并的内容';
+  const parts = [];
+  if (merged > 0) parts.push(`合并了 ${merged} 条重复记忆`);
+  if (grouped > 0) parts.push(`归整了 ${grouped} 条记忆`);
+  return parts.length ? parts.join('，') : `整理了 ${total} 条记忆`;
+}
+
 function renderTidyFeed() {
   const label = (a) => ({
-    'panel': '立刻整理', 'panel-ai': 'AI 记忆整理', 'scheduled-ai': '定时 AI 记忆整理',
-    'user': '确认合并', 'confirm': '确认合并',
-  }[a] || (a || '整理'));
-  const runs = hubData.tidyRuns || [];
-  $('#tidy-feed').innerHTML = runs.length ? runs.slice(0, 8).map(r => `
-    <div class="feed-row"><span class="t">${fmt(r.at)}</span><span class="m"><b>${esc(label(r.actor))}</b>整合 ${r.total ?? 0} 条记录</span></div>`).join('')
+    'panel': '手动整理', 'panel-ai': '智能整理', 'scheduled-ai': '定时整理',
+    'user': '确认合并', 'confirm': '确认合并', 'auto': '自动整理',
+  }[a] || '自动整理');
+  const runs = (hubData.tidyRuns || []).slice(0, 8);
+  $('#tidy-feed').innerHTML = runs.length ? runs.map(r => `
+    <div class="feed-row"><span class="t">${fmt(r.at)}</span><span class="m"><b>${esc(label(r.actor))}</b>${tidyResultText(r)}</span></div>`).join('')
     : '<div class="empty">暂无整理记录</div>';
 }
 
 function renderReadsFeed() {
-  const list = pickRows(hubData.reads, 'agent');
-  $('#reads-feed').innerHTML = list.length ? list.slice(0, 8).map(r => `
-    <div class="feed-row"><span class="t">${fmt(r.at)}</span><span class="m"><b>${esc(r.agent || '?')}</b>${esc(r.tool)}${r.query ? '「' + esc(String(r.query).slice(0, 40)) + '」' : ''}</span></div>`).join('')
-    : '<div class="empty">暂无读取记录</div>';
+  const list = pickRows(hubData.reads || [], 'agent').filter(r => !isInternalAgent(r.agent));
+  $('#reads-feed').innerHTML = list.length ? list.slice(0, 8).map(r => {
+    const action = READ_ACTION[r.tool] || '查看了记忆';
+    const q = r.tool === 'memory_search' ? cleanQuery(r.query) : '';
+    return `<div class="feed-row"><span class="t">${fmt(r.at)}</span><span class="m"><b>${esc(agentName(r.agent))}</b>${action}${q ? '「' + esc(q.slice(0, 40)) + '」' : ''}</span></div>`;
+  }).join('') : '<div class="empty">还没有助手查看过记忆，开始使用后这里会显示动态</div>';
 }
 
-/* ---------- AI 记忆整理状态 ---------- */
+/* ---------- 智能整理状态（只给人话结论，原始输出留在后台日志） ---------- */
+function aiResultText(ai) {
+  const out = String(ai.output || '');
+  let merged = 0, grouped = 0, topics = 0;
+  for (const line of out.split('\n')) {
+    if (line.startsWith('stats:')) {
+      try {
+        const p = JSON.parse(line.slice(6).trim());
+        grouped += Number(p.grouped || 0);
+        topics += Number(p.topics || 0);
+      } catch (e) {}
+    }
+  }
+  const m = out.match(/\{"merged":\s*(\d+),\s*"pending":\s*(\d+)\}/);
+  if (m) merged = Math.max(merged, Number(m[1]) || 0);
+  const parts = [];
+  if (merged > 0) parts.push(`合并了 ${merged} 条重复记忆`);
+  if (grouped > 0) parts.push(`归整了 ${grouped} 条记忆`);
+  if (topics > 0) parts.push(`合并了 ${topics} 个相似归类`);
+  return parts.length
+    ? '整理完成，' + parts.join('，') + '。'
+    : '整理完成，没有发现需要合并的内容，记忆本已经很整洁。';
+}
+
 function renderAI(st) {
   const ai = (st && st.ai_tidy) || {};
   const pill = $('#ai-state');
@@ -1118,29 +1165,29 @@ function renderAI(st) {
   const sbtn = $('#set-tidy-now');
   const smsg = $('#set-tidy-now-msg');
   if (ai.running) {
-    pill.textContent = 'AI 记忆整理：运行中（' + (ai.steps || []).join(' → ') + '）';
+    pill.textContent = '记忆整理：正在检查…';
     pill.className = 'pill warn';
     btn.disabled = true;
     if (sbtn) { sbtn.disabled = true; sbtn.textContent = '整理中…'; }
-    if (smsg) { smsg.textContent = 'AI 记忆整理运行中：' + (ai.steps || []).join(' → '); smsg.className = 'opmsg'; }
+    if (smsg) { smsg.textContent = '正在自动检查重复内容，请稍候…'; smsg.className = 'opmsg'; }
   } else {
     btn.disabled = false;
     if (sbtn) { sbtn.disabled = false; sbtn.textContent = '立刻整理'; }
     if (smsg) {
-      smsg.textContent = ai.ok === true ? '上次 AI 记忆整理成功' : ai.ok === false ? '上次 AI 记忆整理失败' : '';
+      smsg.textContent = ai.ok === true ? '上次整理完成' : ai.ok === false ? '上次整理没完成，可以重试' : '';
       smsg.className = 'opmsg ' + (ai.ok === true ? 'ok' : ai.ok === false ? 'err' : '');
     }
-    if (ai.ok === true) { pill.textContent = 'AI 记忆整理：上次成功'; pill.className = 'pill ok'; }
-    else if (ai.ok === false) { pill.textContent = 'AI 记忆整理：上次失败'; pill.className = 'pill bad'; }
-    else { pill.textContent = 'AI 记忆整理：空闲'; pill.className = 'pill plain'; }
+    if (ai.ok === true) { pill.textContent = '记忆整理：已完成'; pill.className = 'pill ok'; }
+    else if (ai.ok === false) { pill.textContent = '记忆整理：未完成'; pill.className = 'pill bad'; }
+    else { pill.textContent = '记忆整理：空闲'; pill.className = 'pill plain'; }
   }
   if (aiWasRunning && !ai.running) {
     if (ai.ok) {
-      setMsg('#op-msg', 'AI 记忆整理完成：\n' + (ai.output || ''), 'ok');
-      if (smsg) { smsg.textContent = 'AI 记忆整理完成'; smsg.className = 'opmsg ok'; }
+      setMsg('#op-msg', aiResultText(ai), 'ok');
+      if (smsg) { smsg.textContent = '整理完成'; smsg.className = 'opmsg ok'; }
     } else {
-      setMsg('#op-msg', 'AI 记忆整理失败：' + (ai.error || '未知错误') + (ai.output ? '\n' + ai.output : ''), 'err');
-      if (smsg) { smsg.textContent = 'AI 记忆整理失败：' + (ai.error || '未知错误'); smsg.className = 'opmsg err'; }
+      setMsg('#op-msg', '这次整理没完成，可以稍后再试一次。', 'err');
+      if (smsg) { smsg.textContent = '这次整理没完成，可以稍后再试一次。'; smsg.className = 'opmsg err'; }
     }
     aiWasRunning = false;
   }
@@ -1805,20 +1852,23 @@ function renderAgentsConfig(cfg) {
 }
 
 function renderAgentsRead() {
-  const rows = pickRows((hubData.agentsRead || []), 'agent');
+  const rows = pickRows((hubData.agentsRead || []), 'agent').filter(a => !isInternalAgent(a.agent));
   const lh = hubData.latestHandoff;
   const box = $('#agents');
-  box.innerHTML = rows.length ? rows.map(a => `
+  box.innerHTML = rows.length ? rows.map(a => {
+    const q = a.last_tool === 'memory_search' ? cleanQuery(a.last_query) : '';
+    return `
     <div class="conn">
       ${avatarHtml(a.agent)}
       <div class="name">
-        <b>${esc(a.agent)}</b>
-        <span>读取 ${a.reads} 次 · 最近 ${fmt(a.last_at)} · ${esc(a.last_tool || '')}${a.last_query ? '「' + esc(String(a.last_query).slice(0, 40)) + '」' : ''}</span>
+        <b>${esc(agentName(a.agent))}</b>
+        <span>查看记忆 ${a.reads} 次 · 最近 ${fmt(a.last_at)} · ${esc(READ_ACTION[a.last_tool] || '查看了记忆')}${q ? '「' + esc(q.slice(0, 40)) + '」' : ''}</span>
       </div>
       ${a.ref_handoff_id
         ? (a.handoff_seen ? `<span class="pill ok">已读 #${a.ref_handoff_id}</span>` : `<span class="pill warn">未读 #${a.ref_handoff_id}</span>`)
         : '<span class="pill plain">无未完成交接</span>'}
-    </div>`).join('') : '<div class="empty">暂无 Agent 读取记录</div>';
+    </div>`;
+  }).join('') : '<div class="empty">暂无助手查看记录</div>';
   if (lh) {
     box.insertAdjacentHTML('beforeend',
       `<div class="opmsg" style="margin-top:6px">最新未完成交接卡：#${lh.id} · ${esc(lh.project_name || '')} · 创建于 ${fmt(lh.created_at)}</div>`);
@@ -1936,17 +1986,16 @@ async function post(path, body, okText) {
 
 /* ---------- 立刻整理 / AI 记忆整理 ---------- */
 $('#op-tidy').onclick = (e) => withBusy(e.target, () =>
-  post('/api/panel/tidy', {}, d => `整理完成：合并 ${d.merged} 条，剩余待确认 ${d.pending} 条`));
+  post('/api/panel/tidy', {}, d => `整理完成：合并了 ${d.merged} 条重复记忆${d.pending ? '，还有 ' + d.pending + ' 条需要你确认' : ''}`));
 async function startAiTidy(origin) {
   const fromSettings = origin === 'settings';
   const btn = fromSettings ? $('#set-tidy-now') : $('#op-ai');
   const msgSel = fromSettings ? '#set-tidy-now-msg' : '#op-msg';
   btn.disabled = true;
-  const modelLabel = ($('#set-tidy-model') && $('#set-tidy-model').value) || '自动';
-  setMsg(msgSel, '已启动 AI 记忆整理（模型：' + modelLabel + '，约 10–60 秒）…');
+  setMsg(msgSel, '已开始整理记忆，大约需要 10–60 秒，请稍候…');
   try {
     const d = await api('/api/panel/ai_tidy', { method: 'POST', body: {} });
-    if (d.started === false) setMsg(msgSel, 'AI 记忆整理已在运行中');
+    if (d.started === false) setMsg(msgSel, '记忆整理正在进行中，请稍候');
     aiWasRunning = true;
     await load();
   } catch (e) {

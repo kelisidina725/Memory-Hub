@@ -6,6 +6,7 @@ Sources:
 - claude:    ~/.claude/projects/<enc>/<session>.jsonl (system/api_error tail)
 - quark:     ~/AppData/Local/Quark/User Data/quark-agent/<account>/projects/.../thread-events.jsonl (turn_completed error)
 - doubao:    ~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/<conv>/agents/<agent>/system/trajectory.jsonl (tool error / pending)
+- dsh:       ~/.dsh/sessions/<workspace>/session-<uuid>/session.v4.jsonl.zstd (zstd jsonl, turn/end aborted)
 
 Sessions are only listed by default; automatic card creation is opt-in
 (auto_handoff in config.json, off by default). History entries are exported
@@ -33,6 +34,11 @@ QUARK_ROOT = paths.env_path("QUARK_AGENT_HOME",
 DOUBAO_ROOT = paths.env_path("DOUBAO_SESSIONS_DIR",
                              default=os.path.join(_localappdata, "Doubao", "User Data", "Default",
                                                   ".doubao", "agent_mode", "workspace", ".sessions"))
+DSH_ROOT = paths.env_path("DSH_HOME", default=r"~\.dsh")
+try:
+    import pyzstd as _pyzstd
+except ImportError:
+    _pyzstd = None
 STATE_PATH = os.path.join(BASE, "watcher_state.json")
 AGENT = "workbuddy"
 
@@ -72,6 +78,7 @@ REASON_LABELS = {
     "DEADLINE_EXCEEDED": "执行超时/取消",
     "doubao_tool_error": "工具执行失败",
     "doubao_incomplete": "会话疑似未收尾",
+    "dsh_error": "会话异常",
 }
 
 
@@ -1301,13 +1308,149 @@ def _scan_doubao(st, since, allow_auto):
     return changed
 
 
+def _dsh_paths():
+    root = os.path.join(DSH_ROOT, "sessions")
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for dp, _, fns in os.walk(root):
+        if "session.v4.jsonl.zstd" in fns:
+            out.append(os.path.join(dp, "session.v4.jsonl.zstd"))
+    return out
+
+
+def _dsh_map(chunk):
+    """Map dsh v4 jsonl events to _fold() records."""
+    recs = []
+    for line in chunk.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        t = d.get("type") or ""
+        ts = int(d.get("time") or d.get("createdAt") or 0)
+        data = d.get("data") or {}
+        if t == "session":
+            recs.append({"type": "session", "timestamp": ts, "cwd": d.get("cwd") or ""})
+        elif t == "session/title":
+            recs.append({"type": "ai-title", "timestamp": ts, "aiTitle": data.get("title") or ""})
+        elif t == "user/message":
+            src = data.get("source")
+            if isinstance(src, dict) and src.get("kind") not in (None, "user"):
+                continue
+            recs.append({"type": "message", "role": "user", "timestamp": ts, "content": data.get("content")})
+        elif t == "assistant/message":
+            msg = data.get("message") or {}
+            recs.append({"type": "message", "role": "assistant", "timestamp": ts,
+                         "content": msg.get("content")})
+        elif t == "tool/call":
+            recs.append({"type": "function_call", "timestamp": ts, "name": data.get("name") or "",
+                         "arguments": data.get("arguments"), "callId": data.get("callId")})
+        elif t == "tool/result":
+            msg = data.get("message") or {}
+            recs.append({"type": "function_call_result", "timestamp": ts,
+                         "callId": msg.get("toolCallId") or data.get("toolCallId"),
+                         "status": "error" if msg.get("isError") else "completed"})
+        elif t == "turn/end":
+            reason = data.get("reason") or {}
+            kind = reason.get("kind") or ""
+            if kind == "completed":
+                stop, code, msg = "end_turn", "", ""
+            elif kind == "aborted":
+                stop, code, msg = "cancelled", "cancelled", "用户中断"
+            else:
+                stop, code, msg = "error", kind or "dsh_error", str(reason)[:300]
+            recs.append({"type": "acp-terminal-state", "timestamp": ts, "stopReason": stop,
+                         "error": {"code": code, "message": msg} if code else {}})
+    return recs
+
+
+def _dsh_meta(raw, path):
+    ent = _new_entry("", path, "dsh")
+    _ingest(ent, _dsh_map(raw.decode("utf-8", "ignore")), since=0, allow_auto=False)
+    term = ent.get("terminal") or {}
+    return {"session_id": os.path.basename(os.path.dirname(path)), "file": path,
+            "title": ent.get("title") or "", "project": ent.get("cwd") or "",
+            "stop": term.get("stop") or "", "code": term.get("code") or "",
+            "msg": term.get("msg") or "", "ts": term.get("ts") or ent.get("last_ts") or 0,
+            "reason": term.get("code") or term.get("stop") or "", "handoff_id": None}
+
+
+def _scan_dsh(st, since, allow_auto):
+    if not _pyzstd:
+        return False
+    found = _dsh_paths()
+    if not found:
+        return False
+    changed = False
+    files = st["files"]
+    for p in found:
+        key = os.path.normcase(os.path.abspath(p))
+        try:
+            with open(p, "rb") as f:
+                raw = _pyzstd.decompress(f.read())
+            mtime = os.path.getmtime(p) * 1000
+        except Exception:
+            continue
+        sid = os.path.basename(os.path.dirname(p))
+        ent = files.get(key)
+        if ent is None:
+            if mtime < since:
+                continue
+            ent = _new_entry(sid, p, "dsh")
+            files[key] = ent
+            changed = True
+        off = int(ent.get("offset") or 0)
+        if len(raw) < off:
+            ent.update({"assistant": [], "files": [], "pending": {}, "incomplete": [],
+                        "terminal": None, "eval_key": "", "last_user": "", "title": "",
+                        "cwd": "", "last_ts": 0})
+            off = 0
+        chunk = raw[off:]
+        cut = chunk.rfind(b"\n")
+        if cut < 0:
+            continue
+        chunk = chunk[:cut + 1]
+        ent["offset"] = off + len(chunk)
+        _ingest(ent, _dsh_map(chunk.decode("utf-8", "ignore")), since, allow_auto)
+        ent["last_ts"] = max(int(ent.get("last_ts") or 0), int(mtime))
+        changed = True
+    if not st.setdefault("history_done_sources", {}).get("dsh"):
+        hist = st.setdefault("history", [])
+        have = {h.get("session_id") for h in hist}
+        infos = []
+        for p in found:
+            try:
+                infos.append((os.path.getmtime(p), p))
+            except OSError:
+                continue
+        infos.sort(reverse=True)
+        for _, p in infos[:HISTORY_LIMIT * 3]:
+            try:
+                with open(p, "rb") as f:
+                    raw = _pyzstd.decompress(f.read())
+            except Exception:
+                continue
+            m = _dsh_meta(raw, p)
+            if not m["stop"] or os.path.getmtime(p) * 1000 >= since or m["session_id"] in have:
+                continue
+            hist.append({**m, "agent": "dsh"})
+        st["history_done_sources"]["dsh"] = True
+        changed = True
+    return changed
+
+
 def _write_excerpt(ent, reason, meta):
     os.makedirs(hub.EXPORT_DIR, exist_ok=True)
     sid = ent["session_id"]
     agent = ent.get("agent") or AGENT
-    path = os.path.join(hub.EXPORT_DIR, f"session-{agent}-{sid[:8]}.md")
+    short = sid[8:16] if sid.startswith("session-") else sid[:8]
+    path = os.path.join(hub.EXPORT_DIR, f"session-{agent}-{short}.md")
     lines = [
-        f"# 会话摘录 · {ent.get('title') or sid[:8]}",
+        f"# 会话摘录 · {ent.get('title') or short}",
         "",
         f"- 来源：{agent}",
         f"- 会话：{sid}",
@@ -1516,6 +1659,7 @@ def scan(allow_auto=False):
             changed |= _scan_quark(st, since, allow_auto)
         if os.path.isdir(DOUBAO_ROOT):
             changed |= _scan_doubao(st, since, allow_auto)
+        changed |= _scan_dsh(st, since, allow_auto)
         now_ms = _now()
         for ent in st["files"].values():
             if ent.get("state") == "running" and not ent.get("terminal") and ent.get("last_ts") \
@@ -1577,7 +1721,7 @@ def list_sessions():
         return {"sessions": items[:300]}
 
 
-_DELETE_AGENTS = ("workbuddy", "opencode", "claude", "quark", "doubao")
+_DELETE_AGENTS = ("workbuddy", "opencode", "claude", "quark", "doubao", "dsh")
 
 
 def _split_ref(session_id):
@@ -1672,6 +1816,11 @@ def _delete_source(agent, item):
         # .../.sessions/<conv>/agents/<agent>/system/trajectory.jsonl -> remove the agent dir
         agent_dir = os.path.dirname(os.path.dirname(path))
         return _remove_path(agent_dir, DOUBAO_ROOT)
+    if agent == "dsh":
+        session_dir = os.path.dirname(path) if path else ""
+        if not session_dir or os.path.basename(path) != "session.v4.jsonl.zstd":
+            raise RuntimeError("无法识别 dsh 会话目录")
+        return _remove_path(session_dir, DSH_ROOT)
     raise RuntimeError(f"不支持的会话来源：{agent}")
 
 
@@ -1734,7 +1883,7 @@ def _find(session_id):
     agent, _, sid = session_id.partition(":")
     if not sid:
         agent, sid = "workbuddy", session_id
-    if agent not in ("workbuddy", "opencode", "claude", "quark", "doubao"):
+    if agent not in ("workbuddy", "opencode", "claude", "quark", "doubao", "dsh"):
         agent, sid = "workbuddy", session_id
     st = _load_state()
     for ent in st["files"].values():
@@ -1779,6 +1928,15 @@ def _export_history(agent, item):
                 ent["title"] = item.get("title") or _doubao_title(goal)
         ent["last_ts"] = item.get("ts") or _now()
         _doubao_settle(ent, since=0, allow_auto=False)
+    elif agent == "dsh":
+        if not _pyzstd:
+            raise RuntimeError("缺少 pyzstd，无法解析 dsh 会话")
+        try:
+            with open(item["file"], "rb") as f:
+                raw = _pyzstd.decompress(f.read())
+        except OSError as e:
+            raise RuntimeError(f"读取 dsh 会话失败：{e}")
+        _ingest(ent, _dsh_map(raw.decode("utf-8", "ignore")), since=0, allow_auto=False)
     else:
         _parse_file(ent, since=0, allow_auto=False)
         ent["cwd"] = item.get("project") or ent.get("cwd")
