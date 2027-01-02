@@ -1,7 +1,7 @@
 """Single source of app version; used by /api/status, MCP serverInfo and the updater."""
 import re
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def parse(v):
