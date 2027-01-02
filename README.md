@@ -9,7 +9,7 @@
 | `hub.py` | 存储与业务逻辑（SQLite：topics / items / handoffs / events / pending_merges / read_events / tidy_runs） |
 | `kernel.py` | 常驻内核：127.0.0.1:47811 HTTP API + 面板；token 在 `config.json` |
 | `mcp_stdio.py` | MCP stdio 薄壳（7 个工具），内核未运行时自动拉起 |
-| `panel.html` | 本地面板（整合记录 / 读取记录 / 交接卡 / 主题卡 / 待确认合并 / Agent 接入） |
+| `panel.html` | 本地面板（整合记录 / 读取记录 / 交接卡 / Agent 接入）；记忆库支持多选删除，交接卡支持多选标记完成，会话按 Agent → 文件夹层级（无文件夹归入「默认」）展示并支持多选真实删除 |
 | `agents.py` | Agent 接入托管：检测四端（WorkBuddy / OpenCode / Claude Desktop / 夸克 Agent）、写入 MCP 条目与带标记的指令块、可移除还原；首次运行自动生成 `agents.json`（本机路径，不入库） |
 | `import_magpie.py` | 导入 magpie 文件记忆库的 125 条 active 记忆 |
 | `ai_tidy.py` / `ai_merge_topics.py` | 语义主题归组与主题合并（模型由 `llm.py` 解析，可手动或定时触发） |
@@ -65,7 +65,7 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 - 面板地址：http://127.0.0.1:47811/ （浏览器也能开）
 - 内核：`memory-hub-mcp.exe --kernel`（由 exe 自动拉起）；MCP 调用未连上内核时会自动拉起
 - 开机自启：面板「设置」区开关，或托盘菜单；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\memory-hub`（旧 Startup vbs 已移除）
-- 定时 AI 整理：面板「设置」区（默认关闭）。开关 + 每天几点后 + 供应商/模型下拉 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `hour` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定时间且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，30 分钟后重试
+- 定时 AI 记忆整理：面板「设置」区（默认关闭）。开关 + 每几小时 + 供应商/模型下拉 + 「立刻整理」按钮 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `every_hours` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定间隔且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，冷却后重试。「立刻整理」与首页「AI 记忆整理」走同一后台流水线（`POST /api/panel/ai_tidy`）
 - 供应商与模型：点「从 magpie 导入」→ `POST /api/settings/models_import` 读取 `~/.config/magpie/providers.json`（未 `off` 且有 key 的供应商）+ magpie 网关 `GET /v1/models`（各供应商实际可用模型与显示名），写入 `memory-hub/providers.json` 快照（只含 id/名称/端点/模型列表，不复制 API key）；面板按供应商→模型两级联动选择，保存值为 `provider/model`，留空=自动
 - 模型调用：优先走 magpie 本地网关 `http://<gateway.json addr>/v1/chat/completions`（OpenAI 兼容，`model` 传完整 `provider/model`，可覆盖只支持 Anthropic `/v1/messages` 的供应商，并沿用 magpie 的路由与限流）；网关连接失败且供应商带 `chat` 地址时回退直连（key 实时取自 magpie `providers.json`）。若网关未启动，Anthropic-only 供应商会明确报错
 - 自定义供应商：面板「设置」区展开「自定义供应商（手动填写 + 拉取模型）」，填写名称、协议（OpenAI 兼容 = `{Base URL}/chat/completions`；Anthropic = `{Base URL}/v1/messages`）、Base URL、API Key（可留空，本地服务用）后点「拉取模型」：沿用 magpie 逻辑请求上游模型列表（OpenAI 兼容试 `Bearer`、`/models` 与 `/v1/models`；Anthropic 试 `x-api-key` + `anthropic-version` 及 `Bearer`），结果填入模型列表文本框可删减，再「保存供应商」。保存后立即出现在供应商/模型下拉里（标「自定义」），模型调用直连该供应商、不经过 magpie；列表支持编辑（Key 留空保持不变）与删除（删除后若当前所选模型失效会自动回退为「自动」）。自定义配置独立于 magpie 导入快照，重新导入 magpie 不会覆盖
@@ -82,7 +82,10 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
   - 疑似中断（`internal_error`、`cancelled`、`interrupted`、10 分钟无进展）不自动出卡，等手动导出。
   - 自动卡带 `source=auto` 与 `session_id`，不顶替人工交接卡，`context_brief` 用 `handoff`（人工优先）+ `handoff_auto` 两个字段返回；同一会话重复中断只更新同一张卡。
   - 导出：`exports/session-<agent>-<id8>.md` 存会话摘录；`POST /api/handoff_export_md {"id":N}` 生成 `exports/handoff-N.md`；`GET /api/handoff_brief?id=N` 返回可直接粘贴的接续包文本；`POST /api/sessions/ai {"handoff_id":N}` 用当前所选模型补全六段（默认手动触发）。手动导出后消息会显示完整导出路径，并附「打开所在文件夹」链接；会话监听区有「打开导出文件夹」按钮，已导出会话行也有「打开文件夹」按钮。`POST /api/open_folder {"path":"..."}`（留空 = 打开 `exports`）用资源管理器打开并选中对应文件，仅允许 memory-hub 目录内路径。
-  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
+  - 接口：`GET /api/sessions`、`POST /api/sessions/scan`、`POST /api/sessions/export {"session_id":"..."}`（返回 `path` 导出文件路径）、`POST /api/sessions/delete {"session_ids":["agent:sid",...]}`、`POST /api/settings/watch {"on":bool,"auto_handoff":bool}`、`POST /api/open_folder {"path":"..."}`
+  - 面板会话页参照 magpie：左侧按 Agent 分类（WorkBuddy / OpenCode / Claude / 夸克 / 豆包），右侧按该 Agent 的文件夹层级树展示，会话挂在所属文件夹下，无文件夹的归入「默认」；支持多选后批量删除。删除会真实移除该 Agent 的本地会话记录：WorkBuddy / Claude 删除对应 `.jsonl` 会话文件；夸克删除该会话目录；豆包删除对应 agent 会话目录；OpenCode 删除 `opencode.db` 中该会话及其消息/分段等记录，并同步清理 `watcher_state.json` 中的记录（删除前面板会二次确认，不可恢复）
+  - 记忆库：已移除归类筛选侧栏；记忆条目支持多选删除，`POST /api/panel/items_delete {"ids":[...]}` 会把条目标记为 `deleted`（不再检索/展示）、拒绝相关待确认合并并退休空主题
+  - 交接卡：支持多选后批量「标记所选完成」，`POST /api/panel/handoff_status_many {"ids":[...],"status":"done"}`
 
 ## exe 构建
 
@@ -102,20 +105,20 @@ copy dist\memory-hub.exe . & copy dist\memory-hub-mcp.exe .
 - 顶部计数卡：主题（记忆归类容器数）/ 记忆条目（实际记忆条数）/ 未完成交接 / 待确认合并 / 整合次数 / 读取记录
 - 全局「Agent 筛选」条：默认全部，选择后联动过滤会话监听、交接卡、记忆条目、Agent 读取状态、读取记录（先选 Agent 再看数据）
 - Agent 读取状态：每个 Agent 读取次数、最近读取时间与动作、是否已读本项目最新交接卡（已读/未读 #id）
-- 待确认合并、交接卡（含六段全文）、整合记录（每次整理一行：时间 + 触发来源 + 整合条数，不展示合并详情）、读取记录（MCP 工具实际调用）、主题卡（记忆的归类容器，不是记忆本身；点击展开其中的记忆条目）、记忆条目（最新 60 条）
+- 待确认合并、交接卡（含六段全文）、整合记录（每次整理一行：时间 + 触发来源 + 整合条数，不展示合并详情）、读取记录（MCP 工具实际调用）、记忆条目（最新分页列表，支持按类型筛选与多选删除；不再显示归类筛选）
 
 **手动触发**（动作以 `panel` 身份记入审计）
-- 运行整理 → `POST /api/panel/tidy`（字符串级去重合并，`memory_tidy`）
-- AI 语义整理 → `POST /api/panel/ai_tidy`（后台线程跑 `ai_tidy.py` → `ai_merge_topics.py` → `memory_tidy`，用设置里选的模型；面板轮询 `/api/status` 的 `ai_tidy` 状态）
+- 立刻整理 → `POST /api/panel/tidy`（字符串级去重合并，`memory_tidy`）
+- AI 记忆整理 → `POST /api/panel/ai_tidy`（后台线程跑 `ai_tidy.py` → `ai_merge_topics.py` → `memory_tidy`，用设置里选的模型；面板轮询 `/api/status` 的 `ai_tidy` 状态）；设置区「定时 AI 记忆整理」下也有「立刻整理」按钮触发同一流程
 - 新增记忆 → `POST /api/tool/memory_save`
 - 写交接卡 → `POST /api/tool/handoff_save`
 - 交接卡「标记完成 / 重新打开」→ `POST /api/panel/handoff_status`（`open` / `done` / `dropped`）
 - 搜索测试 → `POST /api/tool/memory_search`；续接测试 → `POST /api/tool/context_brief`（模拟接手，看接力包）
 - 确认/拒绝合并 → `POST /api/panel/resolve`
-- 会话监听：`立即扫描` → `POST /api/sessions/scan`；`导出交接卡` → `POST /api/sessions/export`；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）
-- 交接卡列表每条带「复制接续包 / 导出 md」，自动卡带「自动 · 会话id前8位」标记
+- 会话监听：`立即扫描` → `POST /api/sessions/scan`；`导出交接卡` → `POST /api/sessions/export`；`复制接续包` → `GET /api/handoff_brief?id=N`；`导出 md` → `POST /api/handoff_export_md`；`AI 完善` → `POST /api/sessions/ai`（模型用设置里选的模型）；删除所选会话 → `POST /api/sessions/delete`
+- 交接卡列表每条带「复制接续包 / 导出 md」，自动卡带「自动 · 会话id前8位」标记；列表左上方可勾选多张后「标记所选完成」
 
-新增只读接口：`GET /api/panel/agents`、`GET /api/panel/list?kind=items`；`/api/status` 增加 `started_at`、`uptime_sec`、`ai_tidy`。
+新增只读/操作接口：`GET /api/panel/agents`、`GET /api/panel/list?kind=items`、`POST /api/panel/items_delete`、`POST /api/panel/handoff_status_many`、`POST /api/sessions/delete`；`/api/status` 增加 `started_at`、`uptime_sec`、`ai_tidy`。
 
 ## 整理策略
 
