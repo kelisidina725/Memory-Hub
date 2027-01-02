@@ -445,6 +445,83 @@ def memory_tidy(agent="auto", record=True):
         con.close()
 
 
+def memory_delete(ids, actor="panel"):
+    """Soft-delete active memory items (marked deleted, excluded from search/panel)."""
+    clean = []
+    for x in ids or []:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v not in clean:
+            clean.append(v)
+    if not clean:
+        raise ValueError("ids is required")
+    con = connect()
+    try:
+        q = ",".join("?" * len(clean))
+        rows = con.execute(
+            f"SELECT id, topic_id, content FROM items WHERE id IN ({q}) AND status='active'", clean
+        ).fetchall()
+        if not rows:
+            return {"deleted": 0, "ids": []}
+        ts = now()
+        got = [r["id"] for r in rows]
+        gq = ",".join("?" * len(got))
+        con.execute(f"UPDATE items SET status='deleted', updated_at=? WHERE id IN ({gq})", [ts] + got)
+        con.execute(
+            f"UPDATE pending_merges SET status='rejected', resolved_at=? WHERE status='pending' "
+            f"AND (new_item_id IN ({gq}) OR target_item_id IN ({gq}))", [ts] + got + got
+        )
+        for r in rows:
+            _event(con, "delete_item", actor=actor, topic_id=r["topic_id"], item_id=r["id"],
+                   detail=f"删除记忆 #{r['id']}：{r['content'][:60]}")
+        con.execute(
+            "UPDATE topics SET status='merged', updated_at=? WHERE status='active' AND NOT EXISTS "
+            "(SELECT 1 FROM items i WHERE i.topic_id = topics.id AND i.status='active')", (ts,)
+        )
+        con.commit()
+        return {"deleted": len(got), "ids": got}
+    finally:
+        con.close()
+
+
+def handoff_set_status_many(ids, status, actor="panel"):
+    """Batch-set handoff status (open/done/dropped); unknown ids are skipped."""
+    if status not in ("open", "done", "dropped"):
+        raise ValueError("status must be open/done/dropped")
+    clean = []
+    for x in ids or []:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v not in clean:
+            clean.append(v)
+    if not clean:
+        raise ValueError("ids is required")
+    con = connect()
+    try:
+        q = ",".join("?" * len(clean))
+        rows = con.execute(f"SELECT * FROM handoffs WHERE id IN ({q})", clean).fetchall()
+        ts = now()
+        updated = []
+        for row in rows:
+            if row["status"] == status:
+                continue
+            con.execute(
+                "UPDATE handoffs SET status=?, updated_at=?, closed_at=? WHERE id=?",
+                (status, ts, None if status == "open" else ts, row["id"]),
+            )
+            _event(con, "handoff_" + status, actor=actor,
+                   detail=f"交接卡 #{row['id']}「{row['goal'][:30]}」→ {status}")
+            updated.append(row["id"])
+        con.commit()
+        return {"updated": len(updated), "ids": updated, "status": status}
+    finally:
+        con.close()
+
+
 def resolve_pending(pending_id, accept, actor="user"):
     con = connect()
     try:

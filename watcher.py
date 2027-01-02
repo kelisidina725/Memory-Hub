@@ -14,6 +14,7 @@ only when asked from the panel.
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -1569,7 +1570,160 @@ def list_sessions():
                 continue
             items.append(_public_history(h))
         items.sort(key=lambda x: x.get("last_ts") or 0, reverse=True)
-        return {"sessions": items[:80]}
+        return {"sessions": items[:300]}
+
+
+_DELETE_AGENTS = ("workbuddy", "opencode", "claude", "quark", "doubao")
+
+
+def _split_ref(session_id):
+    agent, sep, sid = str(session_id or "").partition(":")
+    if not sep or agent not in _DELETE_AGENTS:
+        return AGENT, str(session_id or "")
+    return agent, sid
+
+
+def _inside(path, root):
+    try:
+        base = os.path.normcase(os.path.abspath(root))
+        target = os.path.normcase(os.path.abspath(path))
+        return os.path.commonpath([base, target]) == base
+    except ValueError:
+        return False
+
+
+def _remove_path(path, root):
+    """Permanently remove a session file/dir inside the agent's own root."""
+    if not path:
+        return {"removed": False, "missing": True, "path": ""}
+    if not os.path.exists(path):
+        return {"removed": False, "missing": True, "path": path}
+    if not _inside(path, root):
+        raise RuntimeError("拒绝删除来源目录之外的文件")
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+    return {"removed": True, "missing": False, "path": path}
+
+
+def _delete_opencode_session(sid):
+    """Delete an OpenCode session and its messages/parts from opencode.db."""
+    if not os.path.exists(OC_DB):
+        return {"removed": False, "missing": True, "rows": 0}
+    con = _oc_connect(ro=False)
+    try:
+        con.execute("PRAGMA busy_timeout=5000")
+        con.execute("PRAGMA foreign_keys=OFF")
+        con.execute("BEGIN IMMEDIATE")
+        ids = [sid]
+        try:
+            ids += [r[0] for r in con.execute("SELECT id FROM session_v2 WHERE parent_id=?", (sid,)).fetchall()]
+        except sqlite3.Error:
+            pass
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        q = ",".join("?" * len(ids))
+        removed = 0
+        for t in tables:
+            if t == "session_v2":
+                continue
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{t}")').fetchall()]
+            for col in [c for c in ("session_id", "child_session_id") if c in cols]:
+                cur = con.execute(f'DELETE FROM "{t}" WHERE "{col}" IN ({q})', ids)
+                removed += max(0, cur.rowcount or 0)
+        cur = con.execute(f"DELETE FROM session_v2 WHERE id IN ({q})", ids)
+        removed += max(0, cur.rowcount or 0)
+        con.commit()
+        return {"removed": removed > 0, "missing": removed == 0, "rows": removed}
+    except sqlite3.OperationalError as e:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise RuntimeError(f"OpenCode 数据库删除失败（可能正被占用）：{e}")
+    finally:
+        con.close()
+
+
+def _delete_source(agent, item):
+    """Permanently delete one session's underlying record in its agent's storage."""
+    if agent == "opencode":
+        return _delete_opencode_session(item.get("session_id") or "")
+    path = item.get("file") or ""
+    if agent == "workbuddy":
+        return _remove_path(path, WB_ROOT)
+    if agent == "claude":
+        return _remove_path(path, CL_ROOT)
+    if agent == "quark":
+        session_dir = os.path.dirname(path) if path else ""
+        if session_dir and os.path.basename(path) != "thread-events.jsonl":
+            raise RuntimeError("无法识别夸克会话目录")
+        return _remove_path(session_dir, QUARK_ROOT)
+    if agent == "doubao":
+        if not path:
+            return {"removed": False, "missing": True, "path": ""}
+        norm = path.replace("\\", "/")
+        if not norm.endswith("/system/trajectory.jsonl"):
+            raise RuntimeError("无法识别豆包会话目录")
+        # .../.sessions/<conv>/agents/<agent>/system/trajectory.jsonl -> remove the agent dir
+        agent_dir = os.path.dirname(os.path.dirname(path))
+        return _remove_path(agent_dir, DOUBAO_ROOT)
+    raise RuntimeError(f"不支持的会话来源：{agent}")
+
+
+def delete_sessions(session_ids):
+    """Permanently delete the selected sessions from the agents' own storage + watcher state.
+
+    File-based agents (WorkBuddy / Claude / Quark / Doubao): delete the session file or
+    session directory. OpenCode: delete the session rows from opencode.db.
+    """
+    refs = [str(x) for x in (session_ids or []) if str(x).strip()]
+    if not refs:
+        raise ValueError("session_ids is required")
+    with _LOCK:
+        st = _load_state()
+        results, failed = [], []
+        changed = False
+        for ref in dict.fromkeys(refs):
+            agent, sid = _split_ref(ref)
+            live_key, live = None, None
+            for key, ent in st["files"].items():
+                if ent.get("session_id") == sid and (ent.get("agent") or AGENT) == agent:
+                    live_key, live = key, ent
+                    break
+            hist = None
+            for h in st.get("history") or []:
+                if h.get("session_id") == sid and (h.get("agent") or AGENT) == agent:
+                    hist = h
+                    break
+            if live is None and hist is None:
+                item = {"session_id": ref, "ok": False, "error": "会话不存在"}
+                results.append(item)
+                failed.append(item)
+                continue
+            try:
+                if live is not None:
+                    info = _delete_source(agent, live)
+                else:
+                    info = _delete_source(agent, hist)
+            except Exception as e:
+                item = {"session_id": ref, "ok": False, "error": str(e)}
+                results.append(item)
+                failed.append(item)
+                continue
+            if live_key is not None:
+                st["files"].pop(live_key, None)
+                changed = True
+            if hist is not None:
+                try:
+                    st["history"].remove(hist)
+                except ValueError:
+                    pass
+                changed = True
+            results.append({"session_id": ref, "ok": True, **info})
+        if changed:
+            _save_state()
+        return {"deleted": sum(1 for r in results if r.get("ok")), "failed": failed, "results": results}
 
 
 def _find(session_id):

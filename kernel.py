@@ -472,11 +472,24 @@ class Handler(BaseHTTPRequestHandler):
                                            str(body.get("status") or ""), actor="panel")
                 self._json(200, {"ok": True, **r})
                 return
+            if path == "/api/panel/handoff_status_many":
+                r = hub.handoff_set_status_many(body.get("ids") or [],
+                                                str(body.get("status") or "done"), actor="panel")
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/panel/items_delete":
+                r = hub.memory_delete(body.get("ids") or [], actor="panel")
+                self._json(200, {"ok": True, **r})
+                return
             if path == "/api/sessions/scan":
                 self._json(200, {"ok": True, **watcher.scan(allow_auto=bool(watch_of(load_config()).get("auto_handoff", False)))})
                 return
             if path == "/api/sessions/export":
                 r = watcher.export_session(str(body.get("session_id") or ""))
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/sessions/delete":
+                r = watcher.delete_sessions(body.get("session_ids") or [])
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/sessions/ai":

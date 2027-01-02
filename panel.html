@@ -96,6 +96,12 @@
   .btn.ghost { background: transparent; border-color: transparent; color: var(--accent); padding: 6px 8px; }
   .btn.ghost:hover { background: var(--accent-soft); }
   .btn.sm { padding: 5px 11px; font-size: 12.5px; }
+  .btn.danger { color: var(--bad); border-color: var(--bad-bd); background: var(--bad-soft); }
+  .btn.danger:hover { border-color: var(--bad); background: var(--bad-soft); }
+  .selbar { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+  .selbar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .selbar input[type="checkbox"], .mem > .sel, .ho > .sel, .sess .sel { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; margin: 0; flex: none; }
+  .selbar .hint { color: var(--ink-3); }
 
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); }
   .card + .card { margin-top: 14px; }
@@ -162,17 +168,11 @@
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 13px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
   .chip:hover { border-color: var(--btn-hover-bd); }
   .chip.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-  .mem-layout { display: grid; grid-template-columns: 216px 1fr; gap: 16px; align-items: start; }
-  .cat { padding: 8px; position: sticky; top: 20px; }
-  .cat h3 { margin: 8px 10px 8px; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: 1px; }
-  .cat button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; background: transparent; border-radius: 9px; cursor: pointer; text-align: left; font-size: 13px; color: var(--ink-2); }
-  .cat button span.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .cat button:hover { background: var(--inset); }
-  .cat button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-  .cat button .n { margin-left: auto; font: 12px var(--num); color: var(--ink-3); }
-  .cat button.on .n { color: var(--accent); }
+  .mem-layout { display: block; }
   .mem-list { display: flex; flex-direction: column; gap: 10px; }
-  .mem { padding: 15px 18px; }
+  .mem { padding: 15px 18px; display: flex; gap: 12px; align-items: flex-start; }
+  .mem > .sel { margin-top: 4px; }
+  .mem .mem-main { flex: 1; min-width: 0; }
   .mem .body { font-size: 14.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
   .mem .meta { display: flex; align-items: center; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
   .mem .meta .time { margin-left: auto; color: var(--ink-3); font: 12px var(--num); }
@@ -194,7 +194,8 @@
   .ho { padding: 18px 20px; }
   .ho + .ho { margin-top: 12px; }
   .ho .title { display: flex; align-items: flex-start; gap: 12px; }
-  .ho .title h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .ho .title > .sel { margin-top: 5px; }
+  .ho .title h3 { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.45; white-space: pre-wrap; word-break: break-word; flex: 1; min-width: 0; }
   .ho .title .acts { margin-left: auto; display: flex; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
   .ho .sub { display: flex; gap: 8px; align-items: center; margin: 10px 0 14px; flex-wrap: wrap; color: var(--ink-3); font-size: 12.5px; }
   .six { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -231,6 +232,32 @@
   .sess .info b { display: block; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sess .info span { color: var(--ink-3); font-size: 12.5px; }
   .sess .acts { display: flex; gap: 8px; align-items: center; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+  .sess-layout { display: grid; grid-template-columns: 196px 1fr; gap: 16px; align-items: start; }
+  .sess-agents { padding: 8px; position: sticky; top: 20px; }
+  .sess-agents h3 { margin: 8px 10px; font-size: 12px; font-weight: 600; color: var(--ink-3); letter-spacing: 1px; }
+  .sess-agents button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 0; background: transparent; border-radius: 9px; cursor: pointer; text-align: left; font-size: 13px; color: var(--ink-2); }
+  .sess-agents button:hover { background: var(--inset); }
+  .sess-agents button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  .sess-agents button .aname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-agents button .n { margin-left: auto; font: 12px var(--num); color: var(--ink-3); }
+  .sess-agents button.on .n { color: var(--accent); }
+  .sess-agents .ag-ava { width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; font: 600 10px var(--num); background: var(--inset); border: 1px solid var(--line); color: var(--ink-2); overflow: hidden; flex: none; }
+  .sess-agents .ag-ava img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .sess-main { min-width: 0; }
+  .folder { margin-top: 10px; }
+  .folder:first-child { margin-top: 0; }
+  .folder-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--inset); cursor: pointer; user-select: none; }
+  .folder-row:hover { border-color: var(--btn-hover-bd); }
+  .folder-row .chev { color: var(--ink-3); transition: transform .15s; width: 14px; display: inline-block; flex: none; }
+  .folder.open > .folder-row .chev { transform: rotate(90deg); }
+  .folder-row .fname { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
+  .folder-row .fpath { color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+  .folder-row .fmeta { margin-left: auto; color: var(--ink-3); font-size: 12px; display: flex; gap: 8px; flex: none; align-items: center; }
+  .folder-kids { padding-left: 18px; border-left: 1px dashed var(--line); margin: 10px 0 0 16px; }
+  .folder-items { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .folder-items .sess { padding: 12px 14px; }
+  .folder-items .sess + .sess { margin-top: 0; }
+  .folder-empty { color: var(--ink-3); font-size: 12.5px; padding: 10px 4px; }
 
   /* 设置 */
   .set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
@@ -295,7 +322,8 @@
     .stats { grid-template-columns: repeat(2, 1fr); }
     .cols, .set-grid, .six, .adv .adv-b { grid-template-columns: 1fr; }
     .mem-layout { grid-template-columns: 1fr; }
-    .cat { position: static; }
+    .sess-layout { grid-template-columns: 1fr; }
+    .sess-agents { position: static; }
   }
   @media (max-width: 820px) {
     .app { grid-template-columns: 1fr; }
@@ -403,9 +431,9 @@
           <div class="card-h">
             <h2>最近整理</h2><span class="hint">去重合并的执行记录</span>
             <div class="right">
-              <span class="pill plain" id="ai-state">AI 整理：…</span>
-              <button class="btn sm" id="op-tidy">运行整理</button>
-              <button class="btn sm primary" id="op-ai">AI 语义整理</button>
+              <span class="pill plain" id="ai-state">AI 记忆整理：…</span>
+              <button class="btn sm" id="op-tidy">立刻整理</button>
+              <button class="btn sm primary" id="op-ai">AI 记忆整理</button>
             </div>
           </div>
           <div class="card-b">
@@ -425,7 +453,7 @@
       <div class="head">
         <div>
           <h1>记忆库</h1>
-          <p>助手记住的每一条都在这里。左边按归类找，上方可以搜关键词；点一条上的归类标签可以只看同类。</p>
+          <p>助手记住的每一条都在这里。上方可以搜关键词、按类型筛选；勾选多条可以一起删除。</p>
         </div>
         <div class="acts">
           <button class="btn" id="btn-export-items">导出</button>
@@ -452,11 +480,15 @@
       <div id="search-banner" class="search-banner" style="display:none"></div>
 
       <div class="mem-layout">
-        <div class="card cat" id="cats"><h3>归类</h3></div>
-        <div>
-          <div class="mem-list" id="mem-list"></div>
-          <div id="pager" class="pager"></div>
+        <div class="selbar" id="mem-selbar">
+          <label><input type="checkbox" id="mem-sel-all"> 全选本页</label>
+          <span id="mem-sel-count">已选 0 条</span>
+          <button class="btn sm danger" id="mem-del-selected" disabled>删除所选</button>
+          <span class="hint">删除后不再显示与检索</span>
+          <span id="mem-del-msg" class="opmsg" style="margin:0"></span>
         </div>
+        <div class="mem-list" id="mem-list"></div>
+        <div id="pager" class="pager"></div>
       </div>
     </section>
 
@@ -485,6 +517,12 @@
         <button data-st="all">全部</button>
       </div>
       <div id="ho-msg" class="opmsg" style="margin:-6px 0 12px"></div>
+      <div class="selbar" id="ho-selbar">
+        <label><input type="checkbox" id="ho-sel-all"> 全选当前列表</label>
+        <span id="ho-sel-count">已选 0 张</span>
+        <button class="btn sm primary" id="ho-mark-done" disabled>标记所选完成</button>
+        <span class="hint">批量把选中的交接卡标记为已完成</span>
+      </div>
       <div id="ho-list"></div>
     </section>
 
@@ -516,7 +554,19 @@
         </div>
       </div>
 
-      <div id="sess-list"></div>
+      <div id="sess-msg" class="opmsg" style="margin:-6px 0 12px"></div>
+      <div class="sess-layout">
+        <aside class="card sess-agents" id="sess-agents"><h3>Agent</h3></aside>
+        <div class="sess-main">
+          <div class="selbar" id="sess-selbar">
+            <label><input type="checkbox" id="sess-sel-all"> 全选当前 Agent</label>
+            <span id="sess-sel-count">已选 0 个会话</span>
+            <button class="btn sm danger" id="sess-del-selected" disabled>删除所选</button>
+            <span class="hint">删除会同步移除该 Agent 的本地会话记录，不可恢复</span>
+          </div>
+          <div id="sess-list"></div>
+        </div>
+      </div>
     </section>
 
     <!-- ---------- 设置 ---------- -->
@@ -538,7 +588,7 @@
             </div>
             <div id="set-autostart-msg" class="opmsg" style="margin-top:4px"></div>
             <div class="switch-row" style="margin-top:6px">
-              <div class="txt"><b>定时 AI 语义整理</b><p>每隔设定小时数自动归组 + 合并主题，支持小数（如 0.5 = 每半小时）。</p></div>
+              <div class="txt"><b>定时 AI 记忆整理</b><p>每隔设定小时数自动整理记忆（AI 归组 + 合并主题 + 去重），支持小数（如 0.5 = 每半小时）。</p></div>
               <label class="sw"><input type="checkbox" id="set-tidy-on"><i></i></label>
             </div>
             <div class="field">
@@ -554,6 +604,10 @@
               <select id="set-tidy-model"></select>
             </div>
             <div id="set-tidy-msg" class="opmsg" style="margin-top:10px"></div>
+            <div class="inline-btns" style="margin-top:10px">
+              <button class="btn sm primary" id="set-tidy-now" type="button">立刻整理</button>
+              <span id="set-tidy-now-msg" class="opmsg" style="margin:0"></span>
+            </div>
             <div class="switch-row" style="margin-top:6px">
               <div class="txt"><b>界面主题</b><p>跟随系统，或固定浅色 / 深色。</p></div>
               <select id="set-theme" style="width:auto;padding:7px 11px;border:1px solid var(--line);border-radius:10px;background:var(--inset)">
@@ -693,6 +747,8 @@ const fmtUptime = (s) => {
 };
 const KNOWN_AGENTS = ['workbuddy', 'opencode', 'claude-desktop', 'claude', 'quark', 'doubao'];
 const AVATAR = { workbuddy: 'WB', opencode: 'OC', 'claude-desktop': 'CL', claude: 'CL', quark: 'QK', doubao: 'DB' };
+const AGENT_NAME = { workbuddy: 'WorkBuddy', opencode: 'OpenCode', 'claude-desktop': 'Claude Desktop', claude: 'Claude', quark: '夸克 Agent', doubao: '豆包 Agent' };
+const agentName = (a) => AGENT_NAME[a] || a || '未知';
 const KIND_LABEL = { fact: '事实', preference: '偏好', decision: '决策', pitfall: '踩坑', persona: '角色' };
 const avatarOf = (a) => AVATAR[a] || String(a || '?').slice(0, 2).toUpperCase();
 let agentIcons = {};
@@ -709,10 +765,14 @@ async function loadAgentIcons(force) {
 
 let aiWasRunning = false;
 let agentFilter = '';
-let itemTopic = '';
 let itemKind = '';
 let itemPage = 1;
 const ITEM_PAGE_SIZE = 20;
+let memSel = new Set();
+let hoSel = new Set();
+let sessSel = new Set();
+let sessAgent = '';
+let sessClosed = new Set();
 let hoTab = 'open';
 let searchMode = null; // { query, count, groups }
 let hubData = {};
@@ -993,7 +1053,7 @@ function renderTodo() {
 
 function renderTidyFeed() {
   const label = (a) => ({
-    'panel': '手动整理', 'panel-ai': 'AI 整理', 'scheduled-ai': '定时 AI 整理',
+    'panel': '立刻整理', 'panel-ai': 'AI 记忆整理', 'scheduled-ai': '定时 AI 记忆整理',
     'user': '确认合并', 'confirm': '确认合并',
   }[a] || (a || '整理'));
   const runs = hubData.tidyRuns || [];
@@ -1009,60 +1069,80 @@ function renderReadsFeed() {
     : '<div class="empty">暂无读取记录</div>';
 }
 
-/* ---------- AI 整理状态 ---------- */
+/* ---------- AI 记忆整理状态 ---------- */
 function renderAI(st) {
   const ai = (st && st.ai_tidy) || {};
   const pill = $('#ai-state');
   const btn = $('#op-ai');
+  const sbtn = $('#set-tidy-now');
+  const smsg = $('#set-tidy-now-msg');
   if (ai.running) {
-    pill.textContent = 'AI 整理：运行中（' + (ai.steps || []).join(' → ') + '）';
+    pill.textContent = 'AI 记忆整理：运行中（' + (ai.steps || []).join(' → ') + '）';
     pill.className = 'pill warn';
     btn.disabled = true;
+    if (sbtn) { sbtn.disabled = true; sbtn.textContent = '整理中…'; }
+    if (smsg) { smsg.textContent = 'AI 记忆整理运行中：' + (ai.steps || []).join(' → '); smsg.className = 'opmsg'; }
   } else {
     btn.disabled = false;
-    if (ai.ok === true) { pill.textContent = 'AI 整理：上次成功'; pill.className = 'pill ok'; }
-    else if (ai.ok === false) { pill.textContent = 'AI 整理：上次失败'; pill.className = 'pill bad'; }
-    else { pill.textContent = 'AI 整理：空闲'; pill.className = 'pill plain'; }
+    if (sbtn) { sbtn.disabled = false; sbtn.textContent = '立刻整理'; }
+    if (smsg) {
+      smsg.textContent = ai.ok === true ? '上次 AI 记忆整理成功' : ai.ok === false ? '上次 AI 记忆整理失败' : '';
+      smsg.className = 'opmsg ' + (ai.ok === true ? 'ok' : ai.ok === false ? 'err' : '');
+    }
+    if (ai.ok === true) { pill.textContent = 'AI 记忆整理：上次成功'; pill.className = 'pill ok'; }
+    else if (ai.ok === false) { pill.textContent = 'AI 记忆整理：上次失败'; pill.className = 'pill bad'; }
+    else { pill.textContent = 'AI 记忆整理：空闲'; pill.className = 'pill plain'; }
   }
   if (aiWasRunning && !ai.running) {
-    if (ai.ok) setMsg('#op-msg', 'AI 语义整理完成：\n' + (ai.output || ''), 'ok');
-    else setMsg('#op-msg', 'AI 语义整理失败：' + (ai.error || '未知错误') + (ai.output ? '\n' + ai.output : ''), 'err');
+    if (ai.ok) {
+      setMsg('#op-msg', 'AI 记忆整理完成：\n' + (ai.output || ''), 'ok');
+      if (smsg) { smsg.textContent = 'AI 记忆整理完成'; smsg.className = 'opmsg ok'; }
+    } else {
+      setMsg('#op-msg', 'AI 记忆整理失败：' + (ai.error || '未知错误') + (ai.output ? '\n' + ai.output : ''), 'err');
+      if (smsg) { smsg.textContent = 'AI 记忆整理失败：' + (ai.error || '未知错误'); smsg.className = 'opmsg err'; }
+    }
     aiWasRunning = false;
   }
   if (ai.running) aiWasRunning = true;
 }
 
 /* ---------- 记忆库 ---------- */
-function renderCats() {
-  const topics = hubData.topics || [];
-  const box = $('#cats');
-  const btn = (id, name, n, on) =>
-    `<button data-cat="${esc(id)}" class="${on ? 'on' : ''}"><span class="name">${esc(name)}</span><span class="n">${n}</span></button>`;
-  box.innerHTML = '<h3>归类</h3>' +
-    btn('', '全部', hubData.itemsTotal ?? 0, !itemTopic && !searchMode) +
-    topics.map(t => btn(String(t.id), t.name, t.n, String(t.id) === String(itemTopic))).join('');
-}
-$('#cats').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-cat]');
-  if (!b) return;
-  itemTopic = b.dataset.cat;
-  itemPage = 1;
-  clearSearch(false);
-  loadItems();
-});
-
 function memCard(i) {
+  const checked = memSel.has(Number(i.id)) ? ' checked' : '';
   return `
     <article class="card mem" data-kind="${esc(i.kind)}" data-id="${i.id}">
-      <div class="body">${esc(i.content)}</div>
-      <div class="meta">
-        <span class="kind ${esc(i.kind)}">${esc(KIND_LABEL[i.kind] || i.kind)}</span>
-        <button class="pill plain" data-cat-jump="${esc(i.topic_id)}">${esc(i.topic_name || '')}</button>
-        <span class="pill plain">#${i.id}</span>
-        ${i.source_agent ? `<span class="pill plain">${esc(i.source_agent)}</span>` : ''}
-        <span class="time">${fmt(i.updated_at)}</span>
+      <input type="checkbox" class="sel chk-mem" data-mem-id="${i.id}"${checked} aria-label="选择记忆 #${i.id}">
+      <div class="mem-main">
+        <div class="body">${esc(i.content)}</div>
+        <div class="meta">
+          <span class="kind ${esc(i.kind)}">${esc(KIND_LABEL[i.kind] || i.kind)}</span>
+          ${i.topic_name ? `<span class="pill plain">${esc(i.topic_name)}</span>` : ''}
+          <span class="pill plain">#${i.id}</span>
+          ${i.source_agent ? `<span class="pill plain">${esc(i.source_agent)}</span>` : ''}
+          <span class="time">${fmt(i.updated_at)}</span>
+        </div>
       </div>
     </article>`;
+}
+
+function syncMemSelUI() {
+  const cards = $$('#mem-list .mem');
+  const ids = new Set(cards.map(m => Number(m.dataset.id)));
+  for (const id of [...memSel]) if (!ids.has(id)) memSel.delete(id);
+  cards.forEach(m => {
+    const chk = m.querySelector('.chk-mem');
+    if (chk) chk.checked = memSel.has(Number(m.dataset.id));
+  });
+  const visible = cards.filter(m => m.style.display !== 'none');
+  const checkedN = visible.filter(m => memSel.has(Number(m.dataset.id))).length;
+  const all = $('#mem-sel-all');
+  if (all) {
+    all.checked = visible.length > 0 && checkedN === visible.length;
+    all.indeterminate = checkedN > 0 && checkedN < visible.length;
+    all.disabled = visible.length === 0;
+  }
+  $('#mem-sel-count').textContent = `已选 ${memSel.size} 条`;
+  $('#mem-del-selected').disabled = memSel.size === 0;
 }
 
 function applyKindFilter(container) {
@@ -1070,8 +1150,9 @@ function applyKindFilter(container) {
   $$('.mem', container).forEach(m => {
     const ok = !itemKind || m.dataset.kind === itemKind;
     m.style.display = ok ? '' : 'none';
-    if (ok) shown++;
+    if (ok) shown++; else memSel.delete(Number(m.dataset.id));
   });
+  syncMemSelUI();
   return shown;
 }
 
@@ -1082,11 +1163,10 @@ function renderMemList() {
   if (itemPage > pages) itemPage = pages;
   const box = $('#mem-list');
   box.innerHTML = list.length ? list.map(memCard).join('')
-    : `<div class="empty">${(itemTopic || agentFilter) ? '当前筛选下暂无记忆条目' : '暂无记忆条目'}</div>`;
+    : `<div class="empty">${agentFilter ? '当前筛选下暂无记忆条目' : '暂无记忆条目'}</div>`;
   const shown = applyKindFilter(box);
-  renderCats();
   const info = `共 ${total} 条` + (itemKind ? ` · 本页按「${esc(KIND_LABEL[itemKind] || itemKind)}」过滤后 ${shown} 条` : '') +
-    (itemTopic ? ` · 归类 #${esc(itemTopic)}` : '') + (agentFilter ? ` · Agent ${esc(agentFilter)}` : '');
+    (agentFilter ? ` · Agent ${esc(agentFilter)}` : '');
   if (pages <= 1) {
     $('#pager').innerHTML = `<span>${info} · 每页 ${ITEM_PAGE_SIZE} 条</span>`;
   } else {
@@ -1100,15 +1180,39 @@ function renderMemList() {
   }
 }
 
-$('#mem-list').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-cat-jump]');
-  if (!b) return;
-  itemTopic = b.dataset.catJump;
-  itemPage = 1;
-  clearSearch(false);
-  loadItems();
-  toast('只看「' + b.textContent + '」');
+$('#mem-list').addEventListener('change', (e) => {
+  const chk = e.target.closest('.chk-mem');
+  if (!chk) return;
+  const id = Number(chk.dataset.memId);
+  if (chk.checked) memSel.add(id); else memSel.delete(id);
+  syncMemSelUI();
 });
+$('#mem-sel-all').onchange = (e) => {
+  const visible = $$('#mem-list .mem').filter(m => m.style.display !== 'none');
+  visible.forEach(m => {
+    const id = Number(m.dataset.id);
+    if (e.target.checked) memSel.add(id); else memSel.delete(id);
+  });
+  syncMemSelUI();
+};
+$('#mem-del-selected').onclick = async (e) => {
+  const ids = [...memSel];
+  if (!ids.length) return;
+  if (!confirm(`确定删除选中的 ${ids.length} 条记忆？\n删除后助手将不再显示和检索到它们。`)) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const d = await api('/api/panel/items_delete', { method: 'POST', body: { ids } });
+    setMsg('#mem-del-msg', `已删除 ${d.deleted} 条记忆`, 'ok');
+    memSel.clear();
+    await load();
+    if (searchMode) await doSearch();
+    syncMemSelUI();
+  } catch (err) {
+    setMsg('#mem-del-msg', '删除失败：' + err.message, 'err');
+    btn.disabled = false;
+  }
+};
 
 $('#kind-chips').addEventListener('click', (e) => {
   const b = e.target.closest('.chip');
@@ -1122,7 +1226,6 @@ async function loadItems(btn) {
   const params = new URLSearchParams({
     kind: 'items', limit: String(ITEM_PAGE_SIZE), offset: String((itemPage - 1) * ITEM_PAGE_SIZE),
   });
-  if (itemTopic) params.set('topic', itemTopic);
   if (agentFilter) params.set('agent', agentFilter);
   if (btn) btn.disabled = true;
   const box = $('#mem-list');
@@ -1172,7 +1275,6 @@ function renderSearchResults() {
     `<button class="btn sm" id="search-clear">清除搜索</button>`;
   $('#search-clear').onclick = () => { $('#mem-search').value = ''; clearSearch(true); };
   $('#pager').innerHTML = '';
-  renderCats();
 }
 function clearSearch(reload) {
   searchMode = null;
@@ -1186,7 +1288,6 @@ $('#mem-search').addEventListener('input', (e) => { if (!e.target.value.trim() &
 $('#btn-export-items').onclick = (e) => withBusy(e.target, async () => {
   try {
     const body = {};
-    if (itemTopic) body.topic = itemTopic;
     if (agentFilter) body.agent = agentFilter;
     const d = await api('/api/panel/export_items', { method: 'POST', body });
     setMsg('#export-msg', `已导出 ${d.count} 条为 Markdown（当前筛选范围）`, 'ok', d.path);
@@ -1194,6 +1295,23 @@ $('#btn-export-items').onclick = (e) => withBusy(e.target, async () => {
 });
 
 /* ---------- 交接卡 ---------- */
+function syncHoSelUI() {
+  const cards = $$('#ho-list .ho[data-id]');
+  cards.forEach(c => {
+    const chk = c.querySelector('.chk-ho');
+    if (chk) chk.checked = hoSel.has(Number(c.dataset.id));
+  });
+  const picked = cards.filter(c => hoSel.has(Number(c.dataset.id))).length;
+  const all = $('#ho-sel-all');
+  if (all) {
+    all.checked = cards.length > 0 && picked === cards.length;
+    all.indeterminate = picked > 0 && picked < cards.length;
+    all.disabled = !cards.length;
+  }
+  $('#ho-sel-count').textContent = `已选 ${hoSel.size} 张`;
+  $('#ho-mark-done').disabled = hoSel.size === 0;
+}
+
 function renderHandoffsPage() {
   const all = pickRows(hubData.handoffs, 'agent_from');
   const nOpen = all.filter(h => h.status === 'open').length;
@@ -1205,6 +1323,8 @@ function renderHandoffsPage() {
     b.classList.toggle('on', b.dataset.st === hoTab);
   });
   const list = hoTab === 'all' ? all : all.filter(h => h.status === hoTab);
+  const ids = new Set(list.map(h => Number(h.id)));
+  for (const id of [...hoSel]) if (!ids.has(id)) hoSel.delete(id);
   const box = $('#ho-list');
   box.innerHTML = list.length ? list.map(h => {
     const stPill = h.status === 'open' ? '<span class="pill warn">待接手</span>'
@@ -1213,8 +1333,9 @@ function renderHandoffsPage() {
     const files = String(h.files || '').split('\n').map(s => s.trim()).filter(Boolean);
     const seg = (cls, title, val) => val ? `<div class="seg ${cls}"><h4>${title}</h4><p>${esc(val)}</p></div>` : '';
     return `
-    <article class="card ho">
+    <article class="card ho" data-id="${h.id}">
       <div class="title">
+        <input type="checkbox" class="sel chk-ho" data-ho-id="${h.id}"${hoSel.has(Number(h.id)) ? ' checked' : ''} aria-label="选择交接卡 #${h.id}">
         <h3>${esc(h.goal || '(无目标)')}</h3>
         <div class="acts">
           <button class="btn sm" data-ho-md="${h.id}">导出为 Markdown</button>
@@ -1259,11 +1380,42 @@ function renderHandoffsPage() {
   });
   box.querySelectorAll('[data-ho-brief]').forEach(b => b.onclick = () => copyBrief(b.dataset.hoBrief));
   box.querySelectorAll('[data-ho-md]').forEach(b => b.onclick = () => exportMd(b.dataset.hoMd));
+  syncHoSelUI();
 }
+$('#ho-list').addEventListener('change', (e) => {
+  const chk = e.target.closest('.chk-ho');
+  if (!chk) return;
+  const id = Number(chk.dataset.hoId);
+  if (chk.checked) hoSel.add(id); else hoSel.delete(id);
+  syncHoSelUI();
+});
+$('#ho-sel-all').onchange = (e) => {
+  $$('#ho-list .ho[data-id]').forEach(c => {
+    const id = Number(c.dataset.id);
+    if (e.target.checked) hoSel.add(id); else hoSel.delete(id);
+  });
+  syncHoSelUI();
+};
+$('#ho-mark-done').onclick = async (e) => {
+  const ids = [...hoSel];
+  if (!ids.length) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const d = await api('/api/panel/handoff_status_many', { method: 'POST', body: { ids, status: 'done' } });
+    toast(`已标记 ${d.updated} 张交接卡为完成`);
+    hoSel.clear();
+    await load();
+  } catch (err) {
+    toast('操作失败：' + err.message);
+    btn.disabled = false;
+  }
+};
 $('#ho-tabs').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-st]');
   if (!b) return;
   hoTab = b.dataset.st;
+  hoSel.clear();
   renderHandoffsPage();
 });
 
@@ -1276,30 +1428,90 @@ function sessStatePill(s) {
   return '<span class="pill">已结束</span>';
 }
 
-function renderSessionsPage() {
-  const rows = pickRows(hubData.sessions, 'agent');
-  const box = $('#sess-list');
-  if (!rows.length) {
-    box.innerHTML = `<div class="card"><div class="card-b"><div class="empty">${agentFilter ? '当前 Agent 筛选下暂无会话记录' : '尚未发现会话记录'}</div></div></div>`;
+function normPath(p) {
+  return String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+}
+function sessAgentRank(a) {
+  const order = ['workbuddy', 'opencode', 'claude', 'quark', 'doubao'];
+  const i = order.indexOf(a);
+  return i < 0 ? 99 : i;
+}
+function buildFolderTree(rows) {
+  const root = { name: '', path: '', children: new Map(), items: [] };
+  rows.forEach(s => {
+    const raw = normPath(s.project);
+    let node = root;
+    if (raw) {
+      const abs = raw.startsWith('/');
+      let acc = '';
+      raw.split('/').filter(Boolean).forEach((part, idx) => {
+        acc = idx === 0 ? (abs ? '/' + part : part) : acc + '/' + part;
+        if (!node.children.has(acc)) node.children.set(acc, { name: part, path: acc, children: new Map(), items: [] });
+        node = node.children.get(acc);
+      });
+    }
+    node.items.push(s);
+  });
+  const collapse = (node) => {
+    let cur = node;
+    while (!cur.items.length && cur.children.size === 1) cur = [...cur.children.values()][0];
+    return { name: cur.name, path: cur.path, items: cur.items, kids: [...cur.children.values()].map(collapse) };
+  };
+  const latestOf = (f) => Math.max(0, ...f.items.map(s => Number(s.last_ts) || 0), ...f.kids.map(latestOf));
+  const sort = (f) => {
+    f.kids.sort((a, b) => latestOf(b) - latestOf(a) || a.name.localeCompare(b.name));
+    f.kids.forEach(sort);
+    return f;
+  };
+  const tops = [...root.children.values()].map(collapse).map(sort)
+    .sort((a, b) => latestOf(b) - latestOf(a));
+  const defaultItems = root.items.slice().sort((a, b) => (Number(b.last_ts) || 0) - (Number(a.last_ts) || 0));
+  return { tops, defaultItems };
+}
+
+function renderSessAgents(rows) {
+  const box = $('#sess-agents');
+  const counts = {};
+  rows.forEach(s => { const a = s.agent || 'workbuddy'; counts[a] = (counts[a] || 0) + 1; });
+  const agents = Object.keys(counts).sort((a, b) => sessAgentRank(a) - sessAgentRank(b) || a.localeCompare(b));
+  if (!agents.length) {
+    box.innerHTML = '<h3>Agent</h3><div class="empty" style="padding:6px 10px">暂无会话</div>';
     return;
   }
-  box.innerHTML = rows.map(s => {
-    const acts = [];
-    if (s.handoff_id) {
-      acts.push(`<button class="btn sm" data-brief="${s.handoff_id}">复制接续包</button>`);
-      acts.push(`<button class="btn sm" data-md="${s.handoff_id}">导出 md</button>`);
-      acts.push(`<button class="btn sm" data-ai="${s.handoff_id}">AI 完善</button>`);
-    } else if (s.state === 'candidate' || s.state === 'history') {
-      acts.push(`<button class="btn sm primary" data-sess-export="${esc(s.session_id)}">生成交接卡</button>`);
-    }
-    if (s.export_path) acts.push(`<button class="btn sm" data-open-dir="${esc(s.export_path)}">打开文件夹</button>`);
-    const proj = (s.project || '').replace(/\\/g, '/');
-    return `
-      <div class="card sess">
-        ${avatarHtml(s.agent, 'src')}
+  if (!sessAgent || !agents.includes(sessAgent)) sessAgent = agents[0];
+  box.innerHTML = '<h3>Agent</h3>' + agents.map(a => {
+    const src = agentIcons[a];
+    const ava = src ? `<img src="${src}" alt="">` : esc(avatarOf(a));
+    return `<button data-sess-agent="${esc(a)}" class="${a === sessAgent ? 'on' : ''}">` +
+      `<span class="ag-ava">${ava}</span><span class="aname">${esc(agentName(a))}</span><span class="n">${counts[a]}</span></button>`;
+  }).join('');
+  box.querySelectorAll('[data-sess-agent]').forEach(b => b.onclick = () => {
+    sessAgent = b.dataset.sessAgent;
+    sessSel.clear();
+    renderSessionsPage();
+  });
+}
+
+function renderSessCard(s) {
+  const acts = [];
+  if (s.handoff_id) {
+    acts.push(`<button class="btn sm" data-brief="${s.handoff_id}">复制接续包</button>`);
+    acts.push(`<button class="btn sm" data-md="${s.handoff_id}">导出 md</button>`);
+    acts.push(`<button class="btn sm" data-ai="${s.handoff_id}">AI 完善</button>`);
+  } else if (s.state === 'candidate' || s.state === 'history') {
+    acts.push(`<button class="btn sm primary" data-sess-export="${esc(s.session_id)}">生成交接卡</button>`);
+  }
+  if (s.export_path) acts.push(`<button class="btn sm" data-open-dir="${esc(s.export_path)}">打开文件夹</button>`);
+  const proj = normPath(s.project);
+  const sidFull = String(s.session_id || '');
+  const sidShort = sidFull.includes(':') ? sidFull.slice(sidFull.indexOf(':') + 1) : sidFull;
+  const checked = sessSel.has(sidFull) ? ' checked' : '';
+  return `
+      <div class="card sess" data-sess-id="${esc(sidFull)}">
+        <input type="checkbox" class="sel chk-sess" data-sess-id="${esc(sidFull)}"${checked} aria-label="选择会话">
         <div class="info">
           <b>${esc(s.title || '(无标题)')}</b>
-          <span>${esc(s.agent)} · ${esc(s.session_id.slice(0, 8))}${proj ? ' · ' + esc(proj.split('/').slice(-2).join('/')) : ''} · 最后活动 ${fmt(s.last_ts)}</span>
+          <span>${esc(agentName(s.agent))} · ${esc(sidShort.slice(0, 8))}${proj ? ' · ' + esc(proj.split('/').slice(-2).join('/')) : ' · 默认'} · 最后活动 ${fmt(s.last_ts)}</span>
         </div>
         <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end">
           ${sessStatePill(s)}
@@ -1308,7 +1520,49 @@ function renderSessionsPage() {
         </div>
         <div class="acts">${acts.join('') || '<span class="muted" style="color:var(--ink-3)">—</span>'}</div>
       </div>`;
-  }).join('');
+}
+
+function folderTotals(f) {
+  return {
+    n: f.items.length + f.kids.reduce((sum, k) => sum + folderTotals(k).n, 0),
+    ts: Math.max(0, ...f.items.map(s => Number(s.last_ts) || 0), ...f.kids.map(k => folderTotals(k).ts)),
+  };
+}
+
+function renderFolderNode(f) {
+  const key = f.path || '__default__';
+  const open = !sessClosed.has(key);
+  const isDefault = !f.name;
+  const label = isDefault ? '默认' : f.name;
+  const totals = folderTotals(f);
+  const items = f.items.slice().sort((a, b) => (Number(b.last_ts) || 0) - (Number(a.last_ts) || 0));
+  return `
+    <div class="folder ${open ? 'open' : ''}">
+      <div class="folder-row" data-folder-toggle="${esc(key)}" title="${esc(isDefault ? '没有文件夹的会话' : f.path)}">
+        <span class="chev">▸</span>
+        <span class="fname">${esc(label)}</span>
+        <span class="fpath">${esc(isDefault ? '没有文件夹的会话' : f.path)}</span>
+        <span class="fmeta"><span>${totals.n} 个会话</span>${totals.ts ? `<span>${fmt(totals.ts)}</span>` : ''}</span>
+      </div>
+      ${open ? `
+      <div class="folder-kids">
+        ${f.kids.map(renderFolderNode).join('')}
+        ${items.length ? `<div class="folder-items">${items.map(renderSessCard).join('')}</div>` : ''}
+      </div>` : ''}
+    </div>`;
+}
+
+function bindSessionActions(box) {
+  box.querySelectorAll('[data-folder-toggle]').forEach(el => el.onclick = () => {
+    const k = el.dataset.folderToggle;
+    if (sessClosed.has(k)) sessClosed.delete(k); else sessClosed.add(k);
+    renderSessionsPage();
+  });
+  box.querySelectorAll('.chk-sess').forEach(chk => chk.onchange = () => {
+    const id = chk.dataset.sessId;
+    if (chk.checked) sessSel.add(id); else sessSel.delete(id);
+    syncSessSelUI();
+  });
   box.querySelectorAll('[data-sess-export]').forEach(b => b.onclick = () => exportSession(b.dataset.sessExport));
   box.querySelectorAll('[data-open-dir]').forEach(b => b.onclick = () => withBusy(b, async () => {
     try {
@@ -1319,6 +1573,75 @@ function renderSessionsPage() {
   box.querySelectorAll('[data-brief]').forEach(b => b.onclick = () => copyBrief(b.dataset.brief));
   box.querySelectorAll('[data-md]').forEach(b => b.onclick = () => exportMd(b.dataset.md));
   box.querySelectorAll('[data-ai]').forEach(b => b.onclick = () => aiRefine(b.dataset.ai, b));
+}
+
+function syncSessSelUI() {
+  const cards = $$('#sess-list .sess[data-sess-id]');
+  const ids = new Set(cards.map(c => c.dataset.sessId));
+  for (const id of [...sessSel]) if (!ids.has(id)) sessSel.delete(id);
+  cards.forEach(c => {
+    const chk = c.querySelector('.chk-sess');
+    if (chk) chk.checked = sessSel.has(c.dataset.sessId);
+  });
+  const picked = cards.filter(c => sessSel.has(c.dataset.sessId)).length;
+  const all = $('#sess-sel-all');
+  if (all) {
+    all.checked = cards.length > 0 && picked === cards.length;
+    all.indeterminate = picked > 0 && picked < cards.length;
+    all.disabled = !cards.length;
+  }
+  $('#sess-sel-count').textContent = `已选 ${sessSel.size} 个会话`;
+  $('#sess-del-selected').disabled = sessSel.size === 0;
+}
+
+$('#sess-sel-all').onchange = (e) => {
+  $$('#sess-list .sess[data-sess-id]').forEach(c => {
+    if (e.target.checked) sessSel.add(c.dataset.sessId); else sessSel.delete(c.dataset.sessId);
+  });
+  syncSessSelUI();
+};
+$('#sess-del-selected').onclick = async (e) => {
+  const ids = [...sessSel];
+  if (!ids.length) return;
+  const byAgent = {};
+  ids.forEach(id => { const a = id.split(':')[0] || 'workbuddy'; byAgent[a] = (byAgent[a] || 0) + 1; });
+  const lines = Object.entries(byAgent).map(([a, n]) => `· ${agentName(a)}：${n} 个`).join('\n');
+  if (!confirm(`确定永久删除选中的 ${ids.length} 个会话？\n${lines}\n\n这会真实删除对应 Agent 下的本地会话记录（文件或数据库记录），删除后无法恢复。`)) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const d = await api('/api/sessions/delete', { method: 'POST', body: { session_ids: ids } });
+    const failed = d.failed || [];
+    setMsg('#sess-msg', `已删除 ${d.deleted} 个会话` +
+      (failed.length ? `，${failed.length} 个失败：` + failed.map(f => `${f.session_id}（${f.error || '未知错误'}）`).join('；') : ''),
+      failed.length ? 'err' : 'ok');
+    sessSel.clear();
+    await load();
+  } catch (err) {
+    setMsg('#sess-msg', '删除失败：' + err.message, 'err');
+    btn.disabled = false;
+  }
+};
+
+function renderSessionsPage() {
+  const allRows = pickRows(hubData.sessions, 'agent');
+  renderSessAgents(allRows);
+  const rows = allRows.filter(s => (s.agent || 'workbuddy') === sessAgent);
+  const box = $('#sess-list');
+  if (!rows.length) {
+    sessSel.clear();
+    box.innerHTML = `<div class="card"><div class="card-b"><div class="empty">${agentFilter ? '当前 Agent 筛选下暂无会话记录' : '尚未发现会话记录'}</div></div></div>`;
+    syncSessSelUI();
+    return;
+  }
+  const tree = buildFolderTree(rows);
+  let html = tree.tops.map(renderFolderNode).join('');
+  if (tree.defaultItems.length) {
+    html += renderFolderNode({ name: '', path: '', items: tree.defaultItems, kids: [] });
+  }
+  box.innerHTML = html;
+  bindSessionActions(box);
+  syncSessSelUI();
 }
 
 /* ---------- 设置 ---------- */
@@ -1514,16 +1837,16 @@ function renderCustomProviders(list) {
 /* ---------- 主流程 ---------- */
 async function load() {
   try {
-    const [st, sum, ag, ev, rd, hf, tp, ac, se, ss] = await Promise.all([
+    const [st, sum, ag, ev, rd, hf, ac, se, ss] = await Promise.all([
       api('/api/status'), api('/api/panel/summary'), api('/api/panel/agents'),
       api('/api/panel/list?kind=tidy_runs&limit=40'), api('/api/panel/list?kind=reads&limit=40'),
-      api('/api/panel/list?kind=handoffs&limit=20'), api('/api/panel/list?kind=topics&limit=500'),
+      api('/api/panel/list?kind=handoffs&limit=20'),
       api('/api/panel/agents_config'),
       api('/api/settings'), api('/api/sessions'),
     ]);
     hubData = {
       sum, sessions: ss.sessions || [], agentsRead: ag.agents || [], latestHandoff: ag.latest_handoff || null,
-      reads: rd.reads || [], handoffs: hf.handoffs || [], topics: tp.topics || [],
+      reads: rd.reads || [], handoffs: hf.handoffs || [],
       agentsConfig: ac, tidyRuns: ev.tidy_runs || [], items: hubData.items || [], itemsTotal: hubData.itemsTotal || 0,
     };
     renderAI(st);
@@ -1566,20 +1889,28 @@ async function post(path, body, okText) {
   }
 }
 
-/* ---------- 手动整理 / AI 整理 ---------- */
+/* ---------- 立刻整理 / AI 记忆整理 ---------- */
 $('#op-tidy').onclick = (e) => withBusy(e.target, () =>
   post('/api/panel/tidy', {}, d => `整理完成：合并 ${d.merged} 条，剩余待确认 ${d.pending} 条`));
-$('#op-ai').onclick = async () => {
-  const btn = $('#op-ai');
-  btn.disabled = true; // 启动后交给 renderAI 按 AI_STATE 恢复状态
-  setMsg('#op-msg', '已启动 AI 语义整理（模型：' + ($('#set-tidy-model').value || '自动') + '，约 10–60 秒）…');
+async function startAiTidy(origin) {
+  const fromSettings = origin === 'settings';
+  const btn = fromSettings ? $('#set-tidy-now') : $('#op-ai');
+  const msgSel = fromSettings ? '#set-tidy-now-msg' : '#op-msg';
+  btn.disabled = true;
+  const modelLabel = ($('#set-tidy-model') && $('#set-tidy-model').value) || '自动';
+  setMsg(msgSel, '已启动 AI 记忆整理（模型：' + modelLabel + '，约 10–60 秒）…');
   try {
     const d = await api('/api/panel/ai_tidy', { method: 'POST', body: {} });
-    if (d.started === false) setMsg('#op-msg', 'AI 整理已在运行中');
+    if (d.started === false) setMsg(msgSel, 'AI 记忆整理已在运行中');
     aiWasRunning = true;
     await load();
-  } catch (e) { setMsg('#op-msg', '启动失败：' + e.message, 'err'); btn.disabled = false; }
-};
+  } catch (e) {
+    setMsg(msgSel, '启动失败：' + e.message, 'err');
+    btn.disabled = false;
+  }
+}
+$('#op-ai').onclick = () => startAiTidy('home');
+$('#set-tidy-now').onclick = () => startAiTidy('settings');
 
 /* ---------- 设置动作 ---------- */
 $('#set-autostart').onchange = async (e) => {
