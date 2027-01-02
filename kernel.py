@@ -235,7 +235,7 @@ AI_STATE = {"running": False, "started_at": None, "finished_at": None,
             "ok": None, "steps": [], "output": "", "error": "", "model": ""}
 
 
-def _run_ai_pipeline(model, trigger="panel-ai"):
+def _run_ai_pipeline(model, trigger="panel-ai", days=7):
     global AI_STATE
     steps = []
     out = ""
@@ -243,7 +243,16 @@ def _run_ai_pipeline(model, trigger="panel-ai"):
     err = ""
     env = dict(os.environ)
     env["MEMORY_HUB_MODEL"] = model or ""
-    for script in ("ai_tidy.py", "ai_merge_topics.py"):
+    env["MEMORY_HUB_DISTILL_DAYS"] = str(int(days or 0))
+    tag = "all" if not int(days or 0) else f"{int(days)}d"
+    logger.info("ai pipeline start: trigger=%s days=%s model=%r", trigger, tag, model or "")
+    local = None
+    try:
+        local = hub.memory_tidy(agent=trigger, record=False)
+        out += json.dumps(local, ensure_ascii=False) + "\n"
+    except Exception:
+        logger.exception("local tidy failed")
+    for script in ("ai_distill.py", "ai_tidy.py", "ai_merge_topics.py", "ai_dream.py"):
         steps.append(script)
         AI_STATE["steps"] = list(steps)
         try:
@@ -257,8 +266,9 @@ def _run_ai_pipeline(model, trigger="panel-ai"):
                     kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
             else:
                 cmd = [sys.executable, os.path.join(BASE, script)]
+            script_timeout = 3600 if script == "ai_distill.py" else 240
             try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, cwd=BASE, env=env, **kw)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=script_timeout, cwd=BASE, env=env, **kw)
                 out += r.stdout
                 if os.path.exists(job_out):
                     with open(job_out, encoding="utf-8", errors="replace") as f:
@@ -278,39 +288,41 @@ def _run_ai_pipeline(model, trigger="panel-ai"):
             err = f"{type(e).__name__}: {e}"
             break
     if ok:
-        try:
-            tidy = hub.memory_tidy(agent=trigger, record=False)
-            out += "\n" + json.dumps(tidy, ensure_ascii=False)
-        except Exception as e:
-            ok = False
-            err = f"tidy: {e}"
-    used = model or ""
-    for line in out.splitlines():
-        if line.startswith("model:"):
-            used = line.split(":", 1)[1].strip()
-            break
+        used = model or ""
+        for line in out.splitlines():
+            if line.startswith("model:"):
+                used = line.split(":", 1)[1].strip()
+                break
+    else:
+        used = model or ""
     done_at = datetime.now().isoformat(timespec="seconds")
+    stats = {}
+    for line in out.splitlines():
+        if line.startswith("stats:"):
+            try:
+                part = json.loads(line.split(":", 1)[1])
+            except Exception:
+                continue
+            for k in ("grouped", "topics", "dream_merged", "archived", "personal_skipped",
+                      "distilled_added", "distilled_sessions", "distilled_files"):
+                stats[k] = int(stats.get(k) or 0) + int(part.get(k) or 0)
     try:
         if ok:
             update_tidy(last=done_at, last_try=done_at, last_result="ok", last_error="", last_model=used)
-            # one summary row per run: time + how many records were consolidated
-            stats = {}
-            for line in out.splitlines():
-                if line.startswith("stats:"):
-                    try:
-                        part = json.loads(line.split(":", 1)[1])
-                    except Exception:
-                        continue
-                    stats["grouped"] = int(stats.get("grouped") or 0) + int(part.get("grouped") or 0)
-                    stats["topics"] = int(stats.get("topics") or 0) + int(part.get("topics") or 0)
-            try:
-                hub.record_tidy_run(actor=trigger, merged=(tidy or {}).get("merged") or 0,
-                                    grouped=stats.get("grouped") or 0, topics=stats.get("topics") or 0,
-                                    pending=(tidy or {}).get("pending") or 0, note=used)
-            except Exception:
-                logger.exception("recording tidy run failed")
         else:
             update_tidy(last_try=done_at, last_result="failed", last_error=err[:300], last_model=used)
+        if ok or (local or {}).get("merged") or stats.get("distilled_added"):
+            try:
+                hub.record_tidy_run(actor=trigger, merged=(local or {}).get("merged") or 0,
+                                    grouped=stats.get("grouped") or 0, topics=stats.get("topics") or 0,
+                                    pending=(local or {}).get("pending") or 0, note=used,
+                                    dream_merged=stats.get("dream_merged") or 0,
+                                    archived=stats.get("archived") or 0,
+                                    distilled=stats.get("distilled_added") or 0,
+                                    distilled_sources=(stats.get("distilled_sessions") or 0) +
+                                                       (stats.get("distilled_files") or 0))
+            except Exception:
+                logger.exception("recording tidy run failed")
     except Exception:
         logger.exception("recording tidy result failed")
     with AI_LOCK:
@@ -319,16 +331,21 @@ def _run_ai_pipeline(model, trigger="panel-ai"):
         AI_STATE["last_result"] = "ok" if ok else "failed"
 
 
-def start_ai_pipeline(model=None, trigger="panel-ai"):
+def start_ai_pipeline(model=None, trigger="panel-ai", days=7):
     if model is None:
         model = tidy_of(load_config()).get("model") or ""
+    try:
+        days = max(0, int(days)) if days not in (None, "") else 7
+    except (TypeError, ValueError):
+        days = 7
     with AI_LOCK:
         if AI_STATE["running"]:
             return {"started": False, "running": True}
         AI_STATE.update({"running": True, "started_at": hub.now(), "finished_at": None,
-                         "ok": None, "steps": [], "output": "", "error": "", "model": model})
-    threading.Thread(target=_run_ai_pipeline, args=(model, trigger), daemon=True).start()
-    return {"started": True, "running": True, "model": model}
+                         "ok": None, "steps": [], "output": "", "error": "", "model": model,
+                         "days": days})
+    threading.Thread(target=_run_ai_pipeline, args=(model, trigger, days), daemon=True).start()
+    return {"started": True, "running": True, "model": model, "days": days}
 
 
 def update_settings_public():
@@ -454,8 +471,10 @@ class Handler(BaseHTTPRequestHandler):
                 offset = max(int((qs.get("offset") or ["0"])[0] or 0), 0)
                 topic = (qs.get("topic") or [""])[0]
                 agent = (qs.get("agent") or [""])[0]
+                status = (qs.get("status") or [""])[0]
                 self._json(200, {"ok": True, **hub.panel_list(
-                    kind, limit, topic=topic or None, agent=agent or None, offset=offset)})
+                    kind, limit, topic=topic or None, agent=agent or None, offset=offset,
+                    status=status or None)})
                 return
             if path == "/api/settings":
                 self._json(200, {"ok": True, **autostart.info(), "tidy": tidy_public(),
@@ -499,7 +518,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/panel/ai_tidy":
-                self._json(200, {"ok": True, **start_ai_pipeline(body.get("model"))})
+                days = body.get("days")
+                if days is None and str(body.get("range") or "") == "all":
+                    days = 0
+                self._json(200, {"ok": True, **start_ai_pipeline(body.get("model"), days=7 if days is None else days)})
                 return
             if path == "/api/panel/handoff_status":
                 r = hub.handoff_set_status(int(body.get("id") or 0),
@@ -513,6 +535,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/panel/items_delete":
                 r = hub.memory_delete(body.get("ids") or [], actor="panel")
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/panel/items_restore":
+                r = hub.memory_restore(body.get("ids") or [], actor="panel")
+                self._json(200, {"ok": True, **r})
+                return
+            if path == "/api/panel/undo_tidy":
+                r = hub.dream_undo()
                 self._json(200, {"ok": True, **r})
                 return
             if path == "/api/sessions/scan":
@@ -608,6 +638,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings/models_import":
                 r = llm.import_from_magpie()
                 self._json(200, {"ok": True, **r, "tidy": tidy_public()})
+                return
+            if path == "/api/panel/import_magpie":
+                r = hub.import_from_magpie()
+                self._json(200, {"ok": True, **r})
                 return
             if path == "/api/settings/providers/fetch_models":
                 pid = str(body.get("id") or "").strip()

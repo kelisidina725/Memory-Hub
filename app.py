@@ -5,7 +5,7 @@ Modes:
   memory-hub.exe --tray         -> tray only (autostart); window hidden until opened
   memory-hub.exe --kernel       -> resident HTTP kernel (no window)
   memory-hub.exe --mcp          -> MCP stdio client
-  memory-hub.exe --job <script> -> run ai_tidy.py / ai_merge_topics.py in-process
+  memory-hub.exe --job <script> -> run ai_distill.py / ai_tidy.py / ai_merge_topics.py / ai_dream.py in-process
 """
 import os
 import sys
@@ -24,6 +24,12 @@ def _run_job(script):
     elif name == "ai_merge_topics.py":
         import ai_merge_topics
         ai_merge_topics.main()
+    elif name == "ai_dream.py":
+        import ai_dream
+        ai_dream.main()
+    elif name == "ai_distill.py":
+        import ai_distill
+        ai_distill.main()
     else:
         raise SystemExit(f"unknown job: {script}")
 

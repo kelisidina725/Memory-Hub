@@ -11,8 +11,11 @@
 | `mcp_stdio.py` | MCP stdio 薄壳（7 个工具），内核未运行时自动拉起 |
 | `panel.html` | 本地面板（整合记录 / 读取记录 / 交接卡 / Agent 接入）；记忆库支持多选删除，交接卡支持多选标记完成，会话按 Agent → 文件夹层级（无文件夹归入「默认」）展示并支持多选真实删除 |
 | `agents.py` | Agent 接入托管：检测五端（WorkBuddy / OpenCode / Claude Desktop / 夸克 Agent / DeepSeek Harness）、写入 MCP 条目与带标记的指令块、可移除还原；首次运行自动生成 `agents.json`（本机路径，不入库） |
-| `import_magpie.py` | 导入 magpie 文件记忆库的 125 条 active 记忆 |
+| `import_magpie.py` | 导入 magpie 记忆到本库：优先当前 memorysql 的 `memorysql/memory.db`（active 且未删除），其次旧版 `memory/index.json`；逐条走 `memory_save` 自动去重，可反复执行；`--db` / `--index` 可指定路径。面板「高级设置 → 从 magpie 导入记忆」/ `POST /api/panel/import_magpie` 同逻辑 |
 | `ai_tidy.py` / `ai_merge_topics.py` | 语义主题归组与主题合并（模型由 `llm.py` 解析，可手动或定时触发） |
+| `ai_distill.py` | 从对话和已有记忆文件提炼记忆（移植 magpie distill）：读取已结束会话与 WorkBuddy/Claude/OpenCode 记忆文件，模型提炼值得记住的条目，用户原话校验，写入走 `memory_save` 自动去重，处理进度记 `distill_sources` |
+| `ai_dream.py` | 整理记忆（移植 magpie dream）：模型合并同义记忆为新条目、归档过时记忆，个人信息与整理期间改动过的条目跳过，可撤销 |
+| `sessions.py` | 提炼用的只读来源读取：六端会话文件/库解析为对话文本（安静 ≥30 分钟且已收尾），以及已有记忆文件（WorkBuddy 用户画像与工作区 `.workbuddy/memory/*.md`、Claude/OpenCode 指令与记忆文件） |
 | `llm.py` | 模型目录：从 magpie 导入供应商与可用模型到 `providers.json` 快照，另支持面板手动添加自定义供应商（`custom_providers.json`，含协议/Base URL/Key/模型，可向上游 `/models` 拉取模型）；magpie 供应商经 magpie 本地网关 `/v1/chat/completions` 调用（网关不可用时对带 `chat` 地址的供应商回退直连），自定义供应商直连自身端点（`chat` 或 `anthropic`）；空=自动（deepseek 下第一个模型，其次首个可用供应商） |
 | `watcher.py` | 六端来源会话监听：WorkBuddy（`~/.workbuddy/projects/**/*.jsonl`）、OpenCode（`~/.local/share/opencode/opencode.db` 只读）、Claude 本地会话（`~/.claude/projects/**/*.jsonl`）、夸克 Agent（`~/AppData/Local/Quark/User Data/quark-agent/*/projects/*/sessions/*/thread-events.jsonl`）、豆包 Agent（`~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.sessions/*/agents/*/system/trajectory.jsonl`）、DeepSeek Harness（`~/.dsh/sessions/*/session-*/session.v4.jsonl.zstd`，需 `pyzstd`）；全部只读扫描、默认不自动导出，中断/疑似中断会话在面板手动导出交接卡（返回导出文件路径），另支持历史会话导出、生成接续包、AI 完善 |
 | `app.py` | 统一入口：默认=原生窗口+托盘；`--tray` 静默默认；`--kernel` 内核；`--mcp` MCP 薄壳；`--job <script>` 跑整理脚本 |
@@ -68,7 +71,7 @@ python agents.py remove        # 移除 memory-hub 的 MCP 条目与指令块
 - 面板地址：http://127.0.0.1:47811/ （浏览器也能开）
 - 内核：`memory-hub.exe --kernel`（由 exe 自动拉起）；MCP 调用未连上内核时会自动拉起
 - 开机自启：面板「设置」区开关，或托盘菜单；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\memory-hub`（旧 Startup vbs 已移除）
-- 定时 AI 记忆整理：面板「设置」区（默认关闭）。开关 + 每几小时 + 供应商/模型下拉 + 「立刻整理」按钮 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `every_hours` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定间隔且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，冷却后重试。「立刻整理」与首页「AI 记忆整理」走同一后台流水线（`POST /api/panel/ai_tidy`）
+- 定时 AI 记忆整理：面板「设置」区（默认关闭）。开关 + 每几小时 + 供应商/模型下拉 + 「现在整理」按钮 + 「从 magpie 导入」按钮；配置存在 `config.json` 的 `tidy`（`on` / `model` / `every_hours` / `since` / `last` / `last_try` / `last_result` / `last_error`）。内核每分钟 tick 一次，过了设定间隔且当天尚未成功、开启时间早于该时间点、距上次尝试 ≥30 分钟才触发；失败只记 `last_try`/`last_error`，冷却后重试。首页只有一个「整理记忆」按钮，与设置页「现在整理」走同一后台流水线；首页点「整理记忆」先弹出范围选项「扫描最近 7 天的对话 / 扫描全部历史对话」（`POST /api/panel/ai_tidy {"days": 7|0}`），随后依次跑 对话与记忆文件提炼 → 本地去重 → AI 归组 → 主题合并 → 整理记忆（`ai_distill.py` → `memory_tidy` → `ai_tidy.py` → `ai_merge_topics.py` → `ai_dream.py`；提炼最多每轮 20 段对话，其余下次继续）
 - 供应商与模型：点「从 magpie 导入」→ `POST /api/settings/models_import` 读取 `~/.config/magpie/providers.json`（未 `off` 且有 key 的供应商）+ magpie 网关 `GET /v1/models`（各供应商实际可用模型与显示名），写入 `memory-hub/providers.json` 快照（只含 id/名称/端点/模型列表，不复制 API key）；面板按供应商→模型两级联动选择，保存值为 `provider/model`，留空=自动
 - 模型调用：优先走 magpie 本地网关 `http://<gateway.json addr>/v1/chat/completions`（OpenAI 兼容，`model` 传完整 `provider/model`，可覆盖只支持 Anthropic `/v1/messages` 的供应商，并沿用 magpie 的路由与限流）；网关连接失败且供应商带 `chat` 地址时回退直连（key 实时取自 magpie `providers.json`）。若网关未启动，Anthropic-only 供应商会明确报错
 - 自定义供应商：面板「设置」区展开「自定义供应商（手动填写 + 拉取模型）」，填写名称、协议（OpenAI 兼容 = `{Base URL}/chat/completions`；Anthropic = `{Base URL}/v1/messages`）、Base URL、API Key（可留空，本地服务用）后点「拉取模型」：沿用 magpie 逻辑请求上游模型列表（OpenAI 兼容试 `Bearer`、`/models` 与 `/v1/models`；Anthropic 试 `x-api-key` + `anthropic-version` 及 `Bearer`），结果填入模型列表文本框可删减，再「保存供应商」。保存后立即出现在供应商/模型下拉里（标「自定义」），模型调用直连该供应商、不经过 magpie；列表支持编辑（Key 留空保持不变）与删除（删除后若当前所选模型失效会自动回退为「自动」）。自定义配置独立于 magpie 导入快照，重新导入 magpie 不会覆盖
@@ -115,13 +118,14 @@ copy dist\memory-hub.exe .
 
 **观测**
 - 顶部计数卡：主题（记忆归类容器数）/ 记忆条目（实际记忆条数）/ 未完成交接 / 待确认合并 / 整合次数 / 读取记录
-- 全局「Agent 筛选」条：默认全部，选择后联动过滤会话监听、交接卡、记忆条目、Agent 读取状态、读取记录（先选 Agent 再看数据）
-- Agent 读取状态：每个 Agent 读取次数、最近读取时间与动作、是否已读本项目最新交接卡（已读/未读 #id）
+- 全局「Agent 筛选」条：默认全部，选择后联动过滤会话监听、交接卡、记忆条目、Agent 读取记录、读取记录（先选 Agent 再看数据）
+- Agent 读取记录：每个 Agent 读取次数、最近读取时间与读到的具体内容（记忆概览/搜索结果/交接卡，超长省略、悬停看全文）、是否已读本项目最新交接卡（已读/未读 #id）；概览与设置页统一叫「Agent 读取记录」
 - 待确认合并、交接卡（含六段全文）、整合记录（每次整理一行：时间 + 触发来源 + 整合条数，不展示合并详情）、读取记录（MCP 工具实际调用）、记忆条目（最新分页列表，支持按类型筛选与多选删除；不再显示归类筛选）
 
 **手动触发**（动作以 `panel` 身份记入审计）
-- 立刻整理 → `POST /api/panel/tidy`（字符串级去重合并，`memory_tidy`）
-- AI 记忆整理 → `POST /api/panel/ai_tidy`（后台线程跑 `ai_tidy.py` → `ai_merge_topics.py` → `memory_tidy`，用设置里选的模型；面板轮询 `/api/status` 的 `ai_tidy` 状态）；设置区「定时 AI 记忆整理」下也有「立刻整理」按钮触发同一流程
+- 整理记忆（唯一入口，不再单列本地去重按钮）→ `POST /api/panel/ai_tidy`（可选 `{"days": 7|0}` 指定对话扫描范围，默认 7 天；后台线程跑 `ai_distill.py` → 本地 `memory_tidy` → `ai_tidy.py` → `ai_merge_topics.py` → `ai_dream.py`，用设置里选的模型；面板轮询 `/api/status` 的 `ai_tidy` 状态）；本地去重先执行，模型不可用时仍完成去重并提示失败；`POST /api/panel/tidy` 仍保留供 MCP/工具调用
+- 撤销上次整理 → `POST /api/panel/undo_tidy`（移除合并生成的新条目、恢复被合并/归档的条目；整理之后改过的保持不动）
+- 归档记忆查看 → `GET /api/panel/list?kind=items&status=archived`；单条恢复 → `POST /api/panel/items_restore`
 - 新增记忆 → `POST /api/tool/memory_save`
 - 写交接卡 → `POST /api/tool/handoff_save`
 - 交接卡「标记完成 / 重新打开」→ `POST /api/panel/handoff_status`（`open` / `done` / `dropped`）
@@ -138,4 +142,7 @@ copy dist\memory-hub.exe .
 - **红线：涉及用户个人信息的记忆一律不整理**（姓名、手机号、邮箱、住址、证件号、账号密码、健康、财务、家庭关系等，`hub.is_personal_memory` 判定，偏宽松宁可不整理）：不参与写入查重/待确认合并、不参与 `memory_tidy`、AI 归组按主题卡整卡跳过、主题合并整卡跳过，也不作为合并目标；MCP 说明同步提示 Agent 不要将这类内容写入共享记忆。
 - 写入 `memory_save`：与现有条目相似度 ≥ 0.82 视为重复不新增；0.55–0.82 归入候选主题并进入「待确认合并」队列。
 - `memory_tidy`：字符串级重复合并（不删数据，标 `merged`）；每次整理（手动 / AI / 定时 / 确认合并）在 `tidy_runs` 写一行汇总：`at`、`actor`、`total`（整合条数 = 去重合并条数 + 归组迁入其他主题的条数），详情事件仍存 `events` 供 `memory_events` 追溯，但面板只展示汇总。
+- 提炼记忆（`ai_distill.py`，移植 magpie distill）：每轮整理先读两类来源——(1) 六端已结束对话（最后活动早于 30 分钟前、所选范围内，每轮最多 20 段；范围由 `MEMORY_HUB_DISTILL_DAYS` 控制，默认 7 天、0=全部）；(2) 已有记忆文件（WorkBuddy `~/.workbuddy/memory/*_memory.md` 画像、各工作区 `.workbuddy/memory/*.md`、Claude/OpenCode 指令与记忆文件）。模型按 magpie 提示词提炼 persona/preference/decision/pitfall/fact；对话条目必须带用户原话 `quote` 且校验确实出现在用户消息里，否则丢弃；已有记忆作为「Already known」避免重复；结果经 `memory_save` 自动去重/待确认。每个来源的内容摘要与结果记在 `distill_sources`，未变的不再重读；出错只记错误不推进，下次重试。
 - 语义归组（`ai_tidy.py`）与主题合并（`ai_merge_topics.py`）可手动触发，也可由定时任务按设置每天执行一次（成功后写 `tidy.last`；手动执行同样更新）。
+- 整理记忆（`ai_dream.py`，移植 magpie 的 dream）：按范围（全局 + 各项目，每范围最多 120 条）调用模型，把说同一件事的多条记忆合并成一条新记忆（原条目标 `merged`，记录在 `tidy_changes`），把过时/不再成立的记忆归档（标 `archived`，存 `archived_why`，不再出现在检索、概览与记忆库默认视图，可在记忆库「已归档」查看并单条恢复）。个人信息类记忆整主题卡跳过；整理期间被改过（`updated_at` 变化）的条目跳过。`tidy_runs` 增加 `dream_merged` / `archived` / `distilled` / `distilled_sources` 计数。
+- 撤销上次整理（`POST /api/panel/undo_tidy`）：对最近一次未撤销的 `tidy_changes` 批次生效——删除合并生成的新条目，恢复被合并/归档的原条目与原主题；整理之后被改过、单条恢复过或再次整理的条目保持不动（计为保留）。

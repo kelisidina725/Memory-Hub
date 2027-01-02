@@ -1,12 +1,15 @@
 """memory-hub core: SQLite store + merge / audit / handoff logic."""
 import difflib
 import hashlib
+import json
 import os
 import re
 import sqlite3
 import time
 
-from paths import BASE  # noqa: E402
+from pathlib import Path
+
+from paths import BASE, config_home, env_path  # noqa: E402
 
 DATA_DIR = os.path.join(BASE, "data")
 DB_PATH = os.path.join(DATA_DIR, "hub.db")
@@ -41,6 +44,7 @@ CREATE TABLE IF NOT EXISTS items (
   source_agent TEXT NOT NULL DEFAULT '',
   source_session TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active',
+  archived_why TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -90,6 +94,7 @@ CREATE TABLE IF NOT EXISTS read_events (
   query TEXT NOT NULL DEFAULT '',
   project TEXT NOT NULL DEFAULT '',
   returned TEXT NOT NULL DEFAULT '',
+  returned_text TEXT NOT NULL DEFAULT '',
   at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tidy_runs (
@@ -101,9 +106,39 @@ CREATE TABLE IF NOT EXISTS tidy_runs (
   topics INTEGER NOT NULL DEFAULT 0,
   pending INTEGER NOT NULL DEFAULT 0,
   total INTEGER NOT NULL DEFAULT 0,
+  dream_merged INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  distilled INTEGER NOT NULL DEFAULT 0,
+  distilled_sources INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS distill_sources (
+  key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'session',
+  agent TEXT NOT NULL DEFAULT '',
+  ref TEXT NOT NULL DEFAULT '',
+  project TEXT NOT NULL DEFAULT '',
+  digest TEXT NOT NULL DEFAULT '',
+  added INTEGER NOT NULL DEFAULT 0,
+  duplicates INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  distilled_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tidy_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  new_item_id INTEGER,
+  item_ids TEXT NOT NULL DEFAULT '[]',
+  from_json TEXT NOT NULL DEFAULT '[]',
+  text TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  why TEXT NOT NULL DEFAULT '',
+  at INTEGER NOT NULL,
+  undone INTEGER NOT NULL DEFAULT 0
+);
 CREATE INDEX IF NOT EXISTS idx_items_topic ON items(topic_id, status);
+CREATE INDEX IF NOT EXISTS idx_tidy_changes_at ON tidy_changes(at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at DESC);
 CREATE INDEX IF NOT EXISTS idx_reads_at ON read_events(at DESC);
 CREATE INDEX IF NOT EXISTS idx_tidy_runs_at ON tidy_runs(at DESC);
@@ -146,6 +181,21 @@ def init_db():
     for name, decl in HANDOFF_EXTRA_COLS:
         if name not in cols:
             con.execute(f"ALTER TABLE handoffs ADD COLUMN {name} {decl}")
+    rcols = {r[1] for r in con.execute("PRAGMA table_info(read_events)")}
+    if "returned_text" not in rcols:
+        con.execute("ALTER TABLE read_events ADD COLUMN returned_text TEXT NOT NULL DEFAULT ''")
+    icols = {r[1] for r in con.execute("PRAGMA table_info(items)")}
+    if "archived_why" not in icols:
+        con.execute("ALTER TABLE items ADD COLUMN archived_why TEXT NOT NULL DEFAULT ''")
+    tcols = {r[1] for r in con.execute("PRAGMA table_info(tidy_runs)")}
+    if "dream_merged" not in tcols:
+        con.execute("ALTER TABLE tidy_runs ADD COLUMN dream_merged INTEGER NOT NULL DEFAULT 0")
+    if "archived" not in tcols:
+        con.execute("ALTER TABLE tidy_runs ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    if "distilled" not in tcols:
+        con.execute("ALTER TABLE tidy_runs ADD COLUMN distilled INTEGER NOT NULL DEFAULT 0")
+    if "distilled_sources" not in tcols:
+        con.execute("ALTER TABLE tidy_runs ADD COLUMN distilled_sources INTEGER NOT NULL DEFAULT 0")
     con.execute("CREATE INDEX IF NOT EXISTS idx_handoffs_sess ON handoffs(session_id)")
     try:
         con.execute(
@@ -229,31 +279,103 @@ def _event(con, action, actor="auto", topic_id=None, item_id=None, detail=""):
     )
 
 
-def _log_read(con, agent, tool, query="", project="", returned=None):
+def _log_read(con, agent, tool, query="", project="", returned=None, returned_items=None):
+    texts = [str(x).strip() for x in (returned_items or []) if str(x).strip()]
     con.execute(
-        "INSERT INTO read_events (agent, tool, query, project, returned, at) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO read_events (agent, tool, query, project, returned, returned_text, at) VALUES (?,?,?,?,?,?,?)",
         (agent or "unknown", tool, query or "", project or "",
-         ",".join(str(x) for x in (returned or [])), now()),
+         ",".join(str(x) for x in (returned or [])),
+         json.dumps(texts, ensure_ascii=False), now()),
     )
 
 
-def record_tidy_run(actor="auto", merged=0, grouped=0, topics=0, pending=0, note="", at=None):
+def _read_details(con, row):
+    """Concrete contents returned by a read (snapshot first, then current item lookup)."""
+    raw = row["returned_text"] if "returned_text" in row.keys() else ""
+    if raw:
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list):
+                return [str(x) for x in arr if str(x).strip()]
+        except (ValueError, TypeError):
+            pass
+    ids = [x.strip() for x in str(row["returned"] or "").split(",") if x.strip().isdigit()]
+    if not ids:
+        return []
+    q = ",".join("?" * len(ids))
+    rows = con.execute(f"SELECT id, content FROM items WHERE id IN ({q})", ids).fetchall()
+    m = {str(r["id"]): r["content"] for r in rows}
+    return [m[i] for i in ids if i in m]
+
+
+def record_tidy_run(actor="auto", merged=0, grouped=0, topics=0, pending=0, note="", at=None,
+                    dream_merged=0, archived=0, distilled=0, distilled_sources=0):
     """One summary row per tidy run: when it ran and how many records were consolidated.
 
-    total = merged items (duplicates collapsed) + grouped items (moved into another topic).
+    total = duplicate merges + grouped items + LLM same-meaning merges + archived stale items
+            + newly distilled memory items.
     """
     merged = int(merged or 0)
     grouped = int(grouped or 0)
+    dream_merged = int(dream_merged or 0)
+    archived = int(archived or 0)
+    distilled = int(distilled or 0)
+    distilled_sources = int(distilled_sources or 0)
     con = connect()
     try:
         cur = con.execute(
-            "INSERT INTO tidy_runs (at, actor, merged, grouped, topics, pending, total, note) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO tidy_runs (at, actor, merged, grouped, topics, pending, total, note, "
+            "dream_merged, archived, distilled, distilled_sources) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (int(at or now()), str(actor or "auto"), merged, grouped, int(topics or 0),
-             int(pending or 0), merged + grouped, str(note or "")[:200]),
+             int(pending or 0), merged + grouped + dream_merged + archived + distilled, str(note or "")[:200],
+             dream_merged, archived, distilled, distilled_sources),
         )
         con.commit()
         return cur.lastrowid
+    finally:
+        con.close()
+
+
+def distill_sources():
+    """All distillation bookkeeping rows keyed by source (agent:session or file key)."""
+    con = connect()
+    try:
+        return {r["key"]: dict(r) for r in con.execute("SELECT * FROM distill_sources")}
+    finally:
+        con.close()
+
+
+def record_distill_source(key, kind="session", agent="", ref="", project="", digest="",
+                          added=0, duplicates=0, error=""):
+    """Upsert one processed source; error rows are retried on the next run (digest not honored)."""
+    con = connect()
+    try:
+        con.execute(
+            "INSERT INTO distill_sources (key, kind, agent, ref, project, digest, added, duplicates, error, distilled_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, agent=excluded.agent, ref=excluded.ref, "
+            "project=excluded.project, digest=excluded.digest, added=excluded.added, "
+            "duplicates=excluded.duplicates, error=excluded.error, distilled_at=excluded.distilled_at",
+            (str(key), str(kind or "session"), str(agent or ""), str(ref or ""), str(project or ""),
+             str(digest or ""), int(added or 0), int(duplicates or 0), str(error or "")[:300], now()),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def known_memory_lines(project=None, limit=40):
+    """Existing active memory contents visible to a scope (global + that project), newest first."""
+    con = connect()
+    try:
+        pid = ensure_project(con, project) if project else None
+        rows = con.execute(
+            "SELECT i.content FROM items i JOIN topics t ON t.id=i.topic_id "
+            "WHERE i.status='active' AND t.status='active' AND (t.project_id IS NULL OR t.project_id IS ?) "
+            "ORDER BY i.updated_at DESC, i.id DESC LIMIT ?",
+            (pid, int(limit)),
+        ).fetchall()
+        return [r["content"] for r in rows]
     finally:
         con.close()
 
@@ -428,7 +550,8 @@ def memory_search(query="", project=None, limit=10, agent="unknown"):
         scored.sort(key=lambda x: (-x["score"], -x["t_updated"]))
         top = scored[:limit]
         grouped = _group_topics(con, top)
-        _log_read(con, agent, "memory_search", q, project or "", [r["id"] for r in top])
+        _log_read(con, agent, "memory_search", q, project or "", [r["id"] for r in top],
+                  [r["content"] for r in top])
         con.commit()
         return {"query": q, "count": len(top), "topics": grouped}
     finally:
@@ -483,6 +606,229 @@ def memory_tidy(agent="auto", record=True):
         if record:
             record_tidy_run(actor=agent, merged=merged, pending=pend)
         return {"merged": merged, "pending": pend}
+    finally:
+        con.close()
+
+
+# ---------- 整理记忆（magpie dream 移植）：LLM 合并同义 + 归档过时，可撤销 ----------
+_ITEM_JOIN_SQL = ("SELECT i.* FROM items i JOIN topics t ON t.id=i.topic_id "
+                  "WHERE i.id=? AND i.status='active' AND t.status='active'")
+
+
+def tidy_undo_info(con=None):
+    """最近一次未撤销的整理改动（供面板显示「撤销上次整理」）。"""
+    own = con is None
+    if own:
+        con = connect()
+    try:
+        row = con.execute("SELECT run_id FROM tidy_changes WHERE undone=0 ORDER BY id DESC LIMIT 1").fetchone()
+        if not row:
+            return {"count": 0, "at": 0, "run_id": ""}
+        n, at = con.execute("SELECT COUNT(*), MAX(at) FROM tidy_changes WHERE run_id=? AND undone=0",
+                            (row["run_id"],)).fetchone()
+        return {"count": int(n or 0), "at": int(at or 0), "run_id": row["run_id"]}
+    finally:
+        if own:
+            con.close()
+
+
+def dream_apply(merges, archives, run_id="", expect_updated=None, actor="ai-tidy"):
+    """应用 LLM 整理结果：merge 把同义多条合成一条新记忆（原条目标 merged），archive 把过时条目标 archived。
+
+    红线：涉及个人信息的条目一律跳过；整理期间被改过（updated_at 不符）的也跳过。
+    每次改动记入 tidy_changes，可用 dream_undo 撤销最近一次。
+    """
+    expect = {str(k): int(v) for k, v in (expect_updated or {}).items()}
+    con = connect()
+    try:
+        ts = now()
+        run_id = run_id or f"run-{ts}"
+        stats = {"merged": 0, "archived": 0, "skipped": 0, "run_id": run_id}
+        for m in merges or []:
+            ids = []
+            for x in (m or {}).get("ids") or []:
+                try:
+                    v = int(x)
+                except (TypeError, ValueError):
+                    continue
+                if v not in ids:
+                    ids.append(v)
+            text = str((m or {}).get("text") or "").strip()
+            if len(ids) < 2 or not text:
+                stats["skipped"] += 1
+                continue
+            members = [con.execute(_ITEM_JOIN_SQL, (i,)).fetchone() for i in ids]
+            if any(r is None for r in members):
+                stats["skipped"] += 1
+                continue
+            if any(is_personal_memory(r["content"]) for r in members) or is_personal_memory(text):
+                stats["skipped"] += 1
+                continue
+            if any(str(r["id"]) in expect and r["updated_at"] != expect[str(r["id"])] for r in members):
+                stats["skipped"] += 1
+                continue
+            kind = str((m or {}).get("kind") or "fact").strip().lower()
+            if kind not in HUB_KINDS:
+                kind = "fact"
+            host_topic = members[0]["topic_id"]
+            why = ("整理合并自 " + "、".join(f"#{r['id']}" for r in members))[:200]
+            cur = con.execute(
+                "INSERT INTO items (topic_id, content, kind, why, source_agent, source_session, status, "
+                "created_at, updated_at) VALUES (?,?,?,?,?,?,'active',?,?)",
+                (host_topic, text, kind, why, actor, "", ts, ts),
+            )
+            new_id = cur.lastrowid
+            for r in members:
+                con.execute("UPDATE items SET status='merged', updated_at=? WHERE id=?", (ts, r["id"]))
+            q = ",".join("?" * len(ids))
+            con.execute(
+                f"UPDATE pending_merges SET status='rejected', resolved_at=? WHERE status='pending' "
+                f"AND (new_item_id IN ({q}) OR target_item_id IN ({q}))", [ts] + ids + ids)
+            con.execute(
+                "INSERT INTO tidy_changes (run_id, action, new_item_id, item_ids, from_json, text, kind, why, at) "
+                "VALUES (?, 'merge', ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, new_id, json.dumps(ids),
+                 json.dumps([{"id": r["id"], "status": r["status"]} for r in members]),
+                 text, kind, why, ts),
+            )
+            _event(con, "ai_dream_merge", actor=actor, topic_id=host_topic, item_id=new_id,
+                   detail=f"整理合并 {'、'.join('#%d' % i for i in ids)} → #{new_id}：{text[:60]}")
+            stats["merged"] += 1
+        for a in archives or []:
+            try:
+                i = int((a or {}).get("id"))
+            except (TypeError, ValueError):
+                continue
+            r = con.execute(_ITEM_JOIN_SQL, (i,)).fetchone()
+            if r is None or is_personal_memory(r["content"]):
+                stats["skipped"] += 1
+                continue
+            if str(i) in expect and r["updated_at"] != expect[str(i)]:
+                stats["skipped"] += 1
+                continue
+            reason = str((a or {}).get("why") or "").strip()[:300]
+            con.execute("UPDATE items SET status='archived', archived_why=?, updated_at=? WHERE id=?",
+                        (reason, ts, i))
+            con.execute(
+                "INSERT INTO tidy_changes (run_id, action, item_ids, from_json, why, at) "
+                "VALUES (?, 'archive', ?, ?, ?, ?)",
+                (run_id, json.dumps([i]),
+                 json.dumps([{"id": i, "status": r["status"], "why": r["why"] or ""}]), reason, ts),
+            )
+            _event(con, "ai_dream_archive", actor=actor, topic_id=r["topic_id"], item_id=i,
+                   detail=f"归档过时记忆 #{i}：{reason[:60]}")
+            stats["archived"] += 1
+        if stats["merged"] or stats["archived"]:
+            con.execute(
+                "UPDATE topics SET status='merged', updated_at=? WHERE status='active' AND NOT EXISTS "
+                "(SELECT 1 FROM items i WHERE i.topic_id = topics.id AND i.status='active')", (ts,))
+        con.commit()
+        return stats
+    finally:
+        con.close()
+
+
+def dream_undo(run_id=None, actor="panel"):
+    """撤销最近一次整理：删除合并生成的新记忆、恢复被合并/归档的原条目。
+
+    只撤销整理之后没人动过的条目；之后改过/恢复过的保持原样（计为 kept）。
+    """
+    con = connect()
+    try:
+        if not run_id:
+            row = con.execute("SELECT run_id FROM tidy_changes WHERE undone=0 ORDER BY id DESC LIMIT 1").fetchone()
+            if not row:
+                raise ValueError("没有可撤销的整理")
+            run_id = row["run_id"]
+        changes = con.execute(
+            "SELECT * FROM tidy_changes WHERE run_id=? AND undone=0 ORDER BY id DESC", (run_id,)
+        ).fetchall()
+        if not changes:
+            raise ValueError("没有可撤销的整理")
+        ts = now()
+        restored = removed = kept = 0
+        topic_ids = set()
+        for c in changes:
+            if c["action"] == "archive":
+                for x in json.loads(c["item_ids"] or "[]"):
+                    try:
+                        i = int(x)
+                    except (TypeError, ValueError):
+                        continue
+                    r = con.execute("SELECT * FROM items WHERE id=?", (i,)).fetchone()
+                    if not r or r["status"] != "archived" or r["updated_at"] != c["at"]:
+                        kept += 1
+                        continue
+                    con.execute("UPDATE items SET status='active', archived_why='', updated_at=? WHERE id=?",
+                                (ts, i))
+                    topic_ids.add(r["topic_id"])
+                    restored += 1
+                    _event(con, "ai_dream_undo", actor=actor, topic_id=r["topic_id"], item_id=i,
+                           detail=f"撤销归档 #{i}")
+            elif c["action"] == "merge":
+                m = con.execute("SELECT * FROM items WHERE id=?", (c["new_item_id"],)).fetchone()
+                ids = [int(x) for x in json.loads(c["item_ids"] or "[]")]
+                members = [con.execute("SELECT * FROM items WHERE id=?", (i,)).fetchone() for i in ids]
+                untouched = (
+                    m is not None and m["status"] == "active" and m["updated_at"] == c["at"]
+                    and m["source_agent"] == "ai-tidy" and members
+                    and all(x is not None and x["status"] == "merged" and x["updated_at"] == c["at"]
+                            for x in members))
+                if not untouched:
+                    kept += 1
+                    continue
+                con.execute("DELETE FROM items WHERE id=?", (m["id"],))
+                for x in members:
+                    con.execute("UPDATE items SET status='active', updated_at=? WHERE id=?", (ts, x["id"]))
+                    topic_ids.add(x["topic_id"])
+                    restored += 1
+                removed += 1
+                _event(con, "ai_dream_undo", actor=actor, topic_id=m["topic_id"], item_id=m["id"],
+                       detail=f"撤销合并：移除 #{m['id']}，恢复 " + "、".join(f"#{i}" for i in ids))
+        for tid in topic_ids:
+            con.execute("UPDATE topics SET status='active', updated_at=? WHERE id=? AND status='merged'",
+                        (ts, tid))
+        con.execute(
+            "UPDATE topics SET status='merged', updated_at=? WHERE status='active' AND NOT EXISTS "
+            "(SELECT 1 FROM items i WHERE i.topic_id = topics.id AND i.status='active')", (ts,))
+        con.execute("UPDATE tidy_changes SET undone=1 WHERE run_id=?", (run_id,))
+        con.commit()
+        return {"run_id": run_id, "restored": restored, "removed": removed, "kept": kept}
+    finally:
+        con.close()
+
+
+def memory_restore(ids, actor="panel"):
+    """把已归档的记忆恢复为使用中（单条恢复；恢复后不再属于可撤销范围）。"""
+    clean = []
+    for x in ids or []:
+        try:
+            v = int(x)
+        except (TypeError, ValueError):
+            continue
+        if v not in clean:
+            clean.append(v)
+    if not clean:
+        raise ValueError("ids is required")
+    con = connect()
+    try:
+        q = ",".join("?" * len(clean))
+        rows = con.execute(f"SELECT * FROM items WHERE id IN ({q}) AND status='archived'", clean).fetchall()
+        if not rows:
+            return {"restored": 0, "ids": []}
+        ts = now()
+        got = [r["id"] for r in rows]
+        gq = ",".join("?" * len(got))
+        con.execute(f"UPDATE items SET status='active', archived_why='', updated_at=? WHERE id IN ({gq})",
+                    [ts] + got)
+        for tid in {r["topic_id"] for r in rows}:
+            con.execute("UPDATE topics SET status='active', updated_at=? WHERE id=? AND status='merged'",
+                        (ts, tid))
+        for r in rows:
+            _event(con, "restore_item", actor=actor, topic_id=r["topic_id"], item_id=r["id"],
+                   detail=f"恢复归档记忆 #{r['id']}：{r['content'][:60]}")
+        con.commit()
+        return {"restored": len(got), "ids": got}
     finally:
         con.close()
 
@@ -661,7 +1007,8 @@ def handoff_load(project, agent="unknown", limit=3):
             "SELECT * FROM handoffs WHERE project_id IS ? ORDER BY id DESC LIMIT ?", (pid, limit)
         ).fetchall()
         cur = next((r for r in rows if r["status"] == "open"), None)
-        _log_read(con, agent, "handoff_load", "", project or "", [r["id"] for r in rows])
+        _log_read(con, agent, "handoff_load", "", project or "", [r["id"] for r in rows],
+                  [r["goal"] for r in rows])
         con.commit()
         return {"project": project, "current": dict(cur) if cur else None,
                 "recent": [dict(r) for r in rows]}
@@ -819,6 +1166,109 @@ def items_export_md(topic=None, agent=None):
     return {"path": path, "count": len(rows)}
 
 
+MAGPIE_KIND_MAP = {"profile": "persona", "preference": "preference", "rule": "decision",
+                   "episode": "decision", "procedure": "pitfall", "reference": "fact", "fact": "fact"}
+HUB_KINDS = {"fact", "preference", "decision", "pitfall", "persona"}
+
+
+def _magpie_kind(kind):
+    k = str(kind or "").strip().lower()
+    if k in HUB_KINDS:
+        return k
+    return MAGPIE_KIND_MAP.get(k, "fact")
+
+
+def _magpie_project(scope, project_path=None):
+    if project_path:
+        return str(project_path)
+    s = str(scope or "")
+    if s.startswith("project:"):
+        p = s[len("project:"):]
+        if p.startswith("dir:"):
+            p = p[4:]
+        return p or None
+    return None
+
+
+def _read_magpie_memories(db_path):
+    """只读打开 magpie memorysql 的 memory.db，取 active 且未删除的记忆。"""
+    con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        try:
+            rows = con.execute(
+                "SELECT m.content, m.kind, m.scope, m.why, m.source, m.agent_type, m.created_at, "
+                "p.path AS project_path FROM memories m LEFT JOIN projects p ON p.id=m.project_id "
+                "WHERE m.deleted=0 AND m.status='active' ORDER BY m.created_at, m.id"
+            ).fetchall()
+        except sqlite3.Error:
+            rows = con.execute("SELECT content, kind FROM memories ORDER BY id").fetchall()
+    finally:
+        con.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "content": d.get("content") or "", "kind": d.get("kind"), "why": d.get("why") or "",
+            "agent": d.get("agent_type") or d.get("source") or "magpie",
+            "project": _magpie_project(d.get("scope"), d.get("project_path")),
+        })
+    return out
+
+
+def _read_legacy_memories(index_path):
+    """旧版 magpie 文件记忆库（memory/index.json）。"""
+    with open(index_path, encoding="utf-8") as f:
+        idx = json.load(f)
+    mems = []
+    for v in (idx.get("files") or {}).values():
+        m = (v or {}).get("memory") or {}
+        if m.get("status") != "active" or not str(m.get("text") or "").strip():
+            continue
+        agent = "magpie"
+        srcs = m.get("sources") or []
+        if srcs and isinstance(srcs[0], dict) and srcs[0].get("agent"):
+            agent = srcs[0]["agent"]
+        mems.append({
+            "content": m.get("text") or "", "kind": m.get("kind"), "why": m.get("why") or "",
+            "agent": agent, "project": _magpie_project(m.get("scope")), "created": m.get("created") or "",
+        })
+    mems.sort(key=lambda x: x["created"])
+    return mems
+
+
+def import_from_magpie(db_path=None, index_path=None):
+    """把 magpie 记忆库导入本库：优先 memorysql 的 memory.db，其次旧版 memory/index.json。
+
+    已删除/归档的记忆不导入；逐条走 memory_save，重复内容自动合并，可反复执行。
+    """
+    home = env_path("MAGPIE_HOME", default=os.path.join(config_home(), "magpie"))
+    db_path = db_path or os.path.join(home, "memorysql", "memory.db")
+    index_path = index_path or os.path.join(home, "memory", "index.json")
+    if os.path.exists(db_path):
+        rows, source = _read_magpie_memories(db_path), db_path
+    elif os.path.exists(index_path):
+        rows, source = _read_legacy_memories(index_path), index_path
+    else:
+        raise RuntimeError(f"未找到 magpie 记忆库：{db_path} / {index_path}")
+    stats = {"source": source, "found": len(rows), "added": 0, "pending": 0, "skipped": 0}
+    for r in rows:
+        text = str(r.get("content") or "").strip()
+        if not text:
+            continue
+        res = memory_save(text, project=r.get("project"), kind=_magpie_kind(r.get("kind")),
+                          why=str(r.get("why") or ""), agent=str(r.get("agent") or "magpie"))
+        action = res.get("action")
+        if action == "add_item":
+            stats["added"] += 1
+        elif action == "pending_merge":
+            stats["pending"] += 1
+        else:
+            stats["skipped"] += 1
+    stats["imported"] = stats["added"] + stats["pending"]
+    return stats
+
+
 def context_brief(project, task="", agent="unknown"):
     con = connect()
     try:
@@ -842,6 +1292,7 @@ def context_brief(project, task="", agent="unknown"):
         ).fetchall()
         topic_blocks = []
         returned = []
+        returned_text = []
         for t in topics:
             its = con.execute(
                 "SELECT id, content, kind FROM items WHERE topic_id=? AND status='active' ORDER BY id DESC LIMIT 5",
@@ -852,8 +1303,9 @@ def context_brief(project, task="", agent="unknown"):
             topic_blocks.append({"topic_id": t["id"], "topic_name": t["name"], "topic_key": t["key"],
                                  "items": [{"id": r["id"], "content": r["content"], "kind": r["kind"]} for r in its]})
             returned += [r["id"] for r in its]
+            returned_text += [r["content"] for r in its]
         evs = con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 8").fetchall()
-        _log_read(con, agent, "context_brief", task or "", project or "", returned)
+        _log_read(con, agent, "context_brief", task or "", project or "", returned, returned_text)
         con.commit()
         receipt = f"context_brief@{project}话题{len(topic_blocks)}组/记忆{len(returned)}条"
         return {"receipt": receipt, "project": pname or project,
@@ -882,11 +1334,13 @@ def panel_summary():
         return {
             "counts": {"topics": n("SELECT COUNT(*) FROM topics WHERE status='active'"),
                        "items": n("SELECT COUNT(*) FROM items WHERE status='active'"),
+                       "archived": n("SELECT COUNT(*) FROM items WHERE status='archived'"),
                        "handoffs_open": n("SELECT COUNT(*) FROM handoffs WHERE status='open'"),
                        "pending": n("SELECT COUNT(*) FROM pending_merges WHERE status='pending'"),
                        "events": n("SELECT COUNT(*) FROM events"),
                        "tidy_runs": n("SELECT COUNT(*) FROM tidy_runs"),
                        "reads": n("SELECT COUNT(*) FROM read_events")},
+            "tidy_undo": tidy_undo_info(con),
             "pending": [dict(r) for r in pend],
             "recent_events": [dict(r) for r in recent],
         }
@@ -894,13 +1348,14 @@ def panel_summary():
         con.close()
 
 
-def panel_list(kind, limit=50, topic=None, agent=None, offset=0):
+def panel_list(kind, limit=50, topic=None, agent=None, offset=0, status=None):
     con = connect()
     try:
         if kind == "events":
             rows = con.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         elif kind == "reads":
             rows = con.execute("SELECT * FROM read_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            return {"reads": [{**dict(r), "details": _read_details(con, r)} for r in rows]}
         elif kind == "tidy_runs":
             rows = con.execute("SELECT * FROM tidy_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             return {"tidy_runs": [dict(r) for r in rows]}
@@ -917,7 +1372,10 @@ def panel_list(kind, limit=50, topic=None, agent=None, offset=0):
             rows = con.execute("SELECT * FROM projects ORDER BY id").fetchall()
             return {"projects": [dict(r) for r in rows]}
         elif kind == "items":
-            where, args = ["i.status='active'", "t.status='active'"], []
+            if status == "archived":
+                where, args = ["i.status='archived'"], []
+            else:
+                where, args = ["i.status='active'", "t.status='active'"], []
             if topic:
                 where.append("i.topic_id=?")
                 args.append(int(topic))
@@ -958,7 +1416,8 @@ def panel_agents():
         for r in rows:
             ag = r["agent"]
             last = con.execute(
-                "SELECT tool, query, project, at FROM read_events WHERE agent=? ORDER BY id DESC LIMIT 1", (ag,)
+                "SELECT tool, query, project, at, returned, returned_text FROM read_events "
+                "WHERE agent=? ORDER BY id DESC LIMIT 1", (ag,)
             ).fetchone()
             brief = con.execute(
                 "SELECT project, at FROM read_events WHERE agent=? AND tool='context_brief' ORDER BY id DESC LIMIT 1",
@@ -978,6 +1437,7 @@ def panel_agents():
             out.append({
                 "agent": ag, "reads": r["reads"], "last_at": r["last_at"],
                 "last_tool": last["tool"] if last else "", "last_query": last["query"] if last else "",
+                "last_details": _read_details(con, last) if last else [],
                 "last_brief_at": brief["at"] if brief else None,
                 "ref_handoff_id": h["id"] if h else None,
                 "handoff_seen": bool(h and brief and brief["at"] >= h["created_at"]),
