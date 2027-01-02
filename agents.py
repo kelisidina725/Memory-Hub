@@ -67,6 +67,7 @@ def default_config():
     return {
         "python": sys.executable,
         "mcp_script": os.path.join(BASE, "mcp_stdio.py"),
+        "mcp_exe": os.path.join(BASE, "memory-hub-mcp.exe"),
         "agents": [
             {
                 "id": "workbuddy", "name": "WorkBuddy", "enabled": True,
@@ -135,8 +136,12 @@ def load_config():
     if os.path.exists(CFG_PATH):
         with open(CFG_PATH, encoding="utf-8") as f:
             cfg = _expand_paths(json.load(f))
+        defaults = default_config()
+        for k in ("python", "mcp_script", "mcp_exe"):
+            if k not in cfg:
+                cfg[k] = defaults[k]
         known = {a.get("id") for a in cfg.get("agents", [])}
-        for a in default_config()["agents"]:
+        for a in defaults["agents"]:
             if a["id"] not in known:
                 cfg.setdefault("agents", []).append(a)
         return cfg
@@ -182,23 +187,30 @@ def _write_json(path, data):
     _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _canon_path(p):
+    """Normalize Windows drive letter casing so source and frozen builds agree."""
+    if os.name == "nt" and len(p) >= 2 and p[1] == ":":
+        return p[0].upper() + p[1:]
+    return p
+
+
 def _mcp_entry(agent, cfg):
     aid = agent["id"]
     kind = agent["mcp"]["kind"]
-    exe = cfg.get("mcp_exe") or ""
+    exe = _canon_path(cfg.get("mcp_exe") or "")
+    py, script = _canon_path(cfg["python"]), _canon_path(cfg["mcp_script"])
     if kind in ("quark-mcp", "dsh-patch"):
         # quark-agent reads {"mcpServers": {name: {"command","args","env"}}} from mcp.json;
         # dsh-mcp-client reads the same stdio fields from a cordis.patch.yml insert entry
         if exe and os.path.exists(exe):
             return {"command": exe, "args": [], "env": {"MEMORY_HUB_AGENT": aid}}
-        return {"command": cfg["python"], "args": [cfg["mcp_script"]],
+        return {"command": py, "args": [script],
                 "env": {"MEMORY_HUB_AGENT": aid}}
     if exe and os.path.exists(exe):
         if kind == "opencode":
             return {"type": "local", "command": [exe],
                     "environment": {"MEMORY_HUB_AGENT": aid}, "enabled": True}
         return {"type": "stdio", "command": exe, "args": [], "env": {"MEMORY_HUB_AGENT": aid}}
-    py, script = cfg["python"], cfg["mcp_script"]
     if kind == "opencode":
         return {"type": "local", "command": [py, script],
                 "environment": {"MEMORY_HUB_AGENT": aid}, "enabled": True}
